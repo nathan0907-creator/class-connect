@@ -530,7 +530,7 @@ async function autoAdmit() {
       await batch.commit();
       trustKey(fresh);
       log('admit', m.id);
-    } catch (err) { console.warn('Admission automatique', err); admitting.delete(m.id); }
+    } catch (err) { console.warn('Admission automatique', err); }   // no retry before the next visit: each try renews the key
   }
 }
 const plainDoc = (snap) => (snap.exists() ? { id: snap.id, ...snap.data() } : null);
