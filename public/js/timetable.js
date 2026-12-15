@@ -28,6 +28,9 @@ export let slots = [];
 export const allSlots = () => slots;
 let alerts = [];          // decrypted "prof absent / salle changée / cours annulé"
 let unsubs = [];
+let dayPick = null;      // phones: the one day shown (null = today)
+const narrow = matchMedia('(max-width: 640px)');
+narrow.addEventListener?.('change', () => render());
 let weekOffset = 0;       // 0 = this week, 1 = next week…
 let mode = 'week';        // 'week' | 'month'
 
@@ -211,9 +214,17 @@ function render() {
   const todayIdx = weekOffset === 0 ? (new Date().getDay() + 6) % 7 : -1;
   const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
 
-  const head = h('div.tt-head', h('div.tt-corner'),
-    ...Array.from({ length: days }, (_, d) => h(`div.tt-day${d === todayIdx ? '.today' : ''}`,
-      DAYS[d], h('small', ` ${addDays(monday, d).getDate()}`))));
+  // Phones: one day at a time (today by default), the days as tabs above it.
+  const one = narrow.matches;
+  const pick = Math.min(days - 1, dayPick ?? (todayIdx >= 0 && todayIdx < days ? todayIdx : 0));
+  root.classList.toggle('one-day', one);
+  const head = one
+    ? h('div.tt-head.tt-daybar', ...Array.from({ length: days }, (_, d) => h(`button.tt-day${d === todayIdx ? '.today' : ''}${d === pick ? '.picked' : ''}`,
+      { type: 'button', 'aria-pressed': String(d === pick), onclick: () => { dayPick = d; render(); } },
+      DAYS[d].slice(0, 3), h('small', ` ${addDays(monday, d).getDate()}`))))
+    : h('div.tt-head', h('div.tt-corner'),
+      ...Array.from({ length: days }, (_, d) => h(`div.tt-day${d === todayIdx ? '.today' : ''}`,
+        DAYS[d], h('small', ` ${addDays(monday, d).getDate()}`))));
 
   const timeCol = h('div.tt-times', { style: { height: hours * HOUR_PX + 'px' } },
     ...Array.from({ length: hours + 1 }, (_, i) => h('span', { style: { top: i * HOUR_PX + 'px' } }, `${minH + i}h`)));
@@ -241,7 +252,7 @@ function render() {
     return col;
   });
 
-  root.replaceChildren(head, h('div.tt-body', timeCol, ...cols));
+  root.replaceChildren(head, h('div.tt-body', timeCol, ...(one ? [cols[pick]] : cols)));
   if (!slots.length) {
     root.append(h('div.tt-empty', icon('calendar'), h('p', isDelegate()
       ? 'L\'emploi du temps est vide. Importe une photo ou un PDF de ton emploi du temps, ou ajoute les cours un par un.'

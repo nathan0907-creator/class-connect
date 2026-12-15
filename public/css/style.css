@@ -2514,3 +2514,31 @@ body:not(.can-pm) .dm-tabs { display: none; }
 
 /* hidden panels: their animations stop (they kept running behind the visible one) */
 .panel:not(.active), .panel:not(.active) * { animation-play-state: paused !important; }
+
+/* phones: the timetable shows one day (tabs to switch), members fit the screen */
+.timetable.one-day { min-width: 0; }
+.timetable.one-day .tt-body { grid-template-columns: 40px minmax(0, 1fr); grid-auto-flow: row; }
+.tt-daybar { display: flex; gap: 6px; }
+.tt-daybar .tt-day { flex: 1; min-width: 0; padding: 8px 0; font-size: 11px; letter-spacing: .06em; border: 1px solid transparent; cursor: pointer; font-family: var(--font-display); }
+.tt-daybar .tt-day small { display: block; font-size: 13px; letter-spacing: 0; }
+.tt-daybar .tt-day.picked { color: var(--text); border-color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 18%, transparent); }
+.member-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); }
+.member-info b, .member-info strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) {
+  .member-grid { gap: 10px; padding: 2px; }
+  .member { gap: 12px; padding: 12px; }
+  .member-actions .btn { flex: 1 1 auto; justify-content: center; }
+}
+.member { align-items: flex-start; }
+.member-actions { flex: 1 1 100%; padding-top: 10px; border-top: 1px solid var(--border); }
+.member-info b { display: block; }
+/* phones: the members page scrolls as one block (the list was squeezed into a small box above the account settings) */
+@media (max-width: 640px) {
+  #panel-members { overflow-y: auto; overscroll-behavior: contain; }
+  #panel-members > .member-grid, #panel-members > .danger-zone, #panel-members > .teacher-reports { flex: none; overflow: visible; max-height: none; }
+}
+@media (max-width: 640px) {
+  #panel-timetable { overflow-y: auto; overscroll-behavior: contain; }
+  #panel-timetable > * { flex: none; }
+  #panel-timetable .timetable-wrap { flex: none; overflow: visible; min-height: auto; }
+}
