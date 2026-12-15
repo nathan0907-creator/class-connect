@@ -6,7 +6,7 @@ import { setSounds, play } from './sounds.js';
 const KEY = 'cc-display';
 export const SIZES = { s: ['Petit', 0.92], m: ['Normal', 1], l: ['Grand', 1.12], xl: ['Très grand', 1.25] };
 export const FONTS = {
-  inter: { label: 'Classique', css: "'Inter', system-ui, sans-serif" },
+  inter: { label: 'Celle du style', css: 'var(--font-skin)' },
   lexend: { label: 'Lexend (lecture facilitée)', css: "'Lexend', system-ui, sans-serif", google: 'Lexend:wght@400;600;700' },
   atkinson: { label: 'Atkinson (très lisible)', css: "'Atkinson Hyperlegible', system-ui, sans-serif", google: 'Atkinson+Hyperlegible:wght@400;700' },
   dys: { label: 'Mode dyslexie', css: "'Lexend', 'Atkinson Hyperlegible', system-ui, sans-serif", google: 'Lexend:wght@400;600;700', spaced: true },
@@ -96,13 +96,13 @@ export function openDisplay() {
       h('p.muted', 'Ces réglages ne concernent que cet appareil.'),
       seg('Taille du texte', SIZES, 'size'),
       seg('Police', FONTS, 'font'),
-      h('p.sample', 'Aperçu : Le petit prince regardait les étoiles depuis sa planète B 612. 🪐'),
+      h('p.sample', 'Aperçu : Le petit prince regardait les étoiles depuis sa planète B 612.'),
       h('div.field', h('span', 'Fond du chat'), walls),
       toggle('Mode daltonien', 'Remplace le rouge et le vert par du bleu et de l\'orange (réussi / raté, en ligne…)', 'colorblind'),
       toggle('Flouter toutes les photos', 'Les photos et vidéos du chat restent floutées jusqu\'à ce que tu les touches', 'blurMedia',
         () => toast('Appliqué aux prochains messages affichés')),
       toggle('Musique d\'anniversaire', 'Joue « Joyeux anniversaire » quand c\'est l\'anniversaire de quelqu\'un de la classe', 'bdayMusic'),
-      toggle('Sons', 'Petits bruitages spatiaux à l\'envoi et à la réception', 'sounds', (on) => on && play('pop')),
-      toggle('Moins d\'animations', 'Coupe les effets qui bougent beaucoup (aurores, étoiles filantes…)', 'motion')),
+      toggle('Sons', 'Petits bruitages à l\'envoi et à la réception', 'sounds', (on) => on && play('pop')),
+      toggle('Moins d\'animations', 'Coupe les effets qui bougent beaucoup (pétales, fond animé…)', 'motion')),
   });
 }

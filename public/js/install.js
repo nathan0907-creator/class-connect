@@ -13,7 +13,7 @@ export function initInstall() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker', err));
   }
-  // "Installer l'application" button (Équipage tab): hidden once the app runs installed.
+  // "Installer l'application" button (Classe → Membres): hidden once the app runs installed.
   $$('[data-action="install"]').forEach((b) => {
     b.hidden = standalone();
     b.addEventListener('click', installFromButton);

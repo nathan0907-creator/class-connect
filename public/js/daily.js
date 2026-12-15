@@ -84,25 +84,39 @@ export const CHALLENGES = [
   { id: 'poll', text: 'Vote à un sondage', check: (w) => w.votes >= 1 },
   { id: 'compliment', text: 'Écris un compliment à quelqu\'un', check: (w) => w.compliments >= 1 },
   { id: 'study', text: 'Fais un quiz de révision', check: (w) => w.quizzes >= 1 },
-  { id: 'msgs20', text: 'Envoie 20 messages', check: (w) => w.messages >= 20 },
+  { id: 'msgs20', text: 'Envoie 10 messages', check: (w) => w.messages >= 10 },
   { id: 'game', text: 'Joue une partie de mini-jeu', check: (w) => w.games >= 1 },
-  { id: 'flash', text: 'Révise 20 flashcards', check: (w) => w.cards >= 20 },
+  { id: 'flash', text: 'Révise 10 flashcards', check: (w) => w.cards >= 10 },
   { id: 'pomodoro', text: 'Termine une session « on révise ensemble »', check: (w) => w.pomodoros >= 1 },
 ];
 
-/** Day number since 2020 (same everywhere in France, changes at midnight). */
-export const dayIndex = (d = new Date()) => Math.floor((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(2020, 0, 1)) / 864e5);
-export const weekIndex = (d = new Date()) => Math.floor((dayIndex(d) + 2) / 7);   // weeks start on Monday (1 Jan 2020 was a Wednesday)
+// ------------------------------------------------------------ dates
+// The day of the streak, of the question of the day and of the challenges follows the SERVER's clock when it is known:
+// stats.js measures the gap with the server (setServerOffset), so a phone set to the wrong date changes nothing.
+let offset = 0;
+export const setServerOffset = (ms) => { offset = Number.isFinite(ms) ? Math.round(ms) : 0; };
+export const serverOffset = () => offset;
+/** "Now" by the server's clock (ms), as far as this device knows. */
+export const serverNow = () => Date.now() + offset;
 
-export const questionOfTheDay = (d) => QUESTIONS[dayIndex(d) % QUESTIONS.length];
+/** Day number since 1 Jan 2020: the local calendar day (same everywhere in France, changes at midnight).
+ *  Counted with Date.UTC on the calendar date, so the changes of time (March / October) never skip or repeat a day. */
+export const dayIndex = (d = new Date(serverNow())) =>
+  Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(2020, 0, 1)) / 864e5);
+export const weekIndex = (d) => Math.floor((dayIndex(d) + 2) / 7);   // weeks start on Monday (1 Jan 2020 was a Wednesday)
+/** Day number by the server's clock in UTC, the way firestore.rules counts days (18262 days from 1970 to 2020). */
+export const utcDay = (ms = serverNow()) => Math.floor(ms / 864e5) - 18262;
+
+export const questionOfDay = (n) => QUESTIONS[((n % QUESTIONS.length) + QUESTIONS.length) % QUESTIONS.length];
+export const questionOfTheDay = (d) => questionOfDay(dayIndex(d));
 export const randomWYR = () => WOULD_YOU_RATHER[Math.floor(Math.random() * WOULD_YOU_RATHER.length)];
-/** Three challenges per week, the same for everybody. */
-export function challengesOfTheWeek(d) {
-  const w = weekIndex(d);
+/** Three challenges per week (week number), the same for everybody. */
+export function challengesOfWeek(w) {
   const out = [];
   for (let i = 0; out.length < 3; i++) {
-    const c = CHALLENGES[(w * 3 + i * 7) % CHALLENGES.length];
+    const c = CHALLENGES[(((w * 3 + i * 7) % CHALLENGES.length) + CHALLENGES.length) % CHALLENGES.length];
     if (!out.includes(c)) out.push(c);
   }
   return out;
 }
+export const challengesOfTheWeek = (d) => challengesOfWeek(weekIndex(d));

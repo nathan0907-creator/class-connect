@@ -33,7 +33,7 @@ function show(onClosed) {
   const end = Date.now() + WAIT * 1000;
   const left = () => Math.max(0, Math.ceil((end - Date.now()) / 1000));
   const { card } = modal({
-    title: '🎬 À regarder avant de décoller',
+    title: '🎬 À regarder avant de commencer',
     wide: true,
     canClose: () => left() === 0,
     onClose: () => { markSeen(); onClosed(); },

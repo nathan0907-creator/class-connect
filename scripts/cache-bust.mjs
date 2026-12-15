@@ -35,15 +35,20 @@ if (fs.existsSync(swFile)) {
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const cdn = [...new Set([...index.matchAll(/"(https:\/\/(?:www\.gstatic\.com|cdn\.jsdelivr\.net)\/[^"]+)"/g)].map((m) => m[1]))]
     .filter((u) => !u.endsWith('/'));
+  const { integrity = {} } = JSON.parse(index.match(/<script type="importmap">(.*?)<\/script>/s)[1]);
   const local = [
-    './', 'index.html', 'cgu.html', 'confidentialite.html', 'site.webmanifest', 'favicon.ico',
-    `css/style.css?v=${version}`,
+    './', 'index.html', 'cgu.html', 'confidentialite.html', 'site.webmanifest', 'site-sakura.webmanifest', 'favicon.ico',
+    // every style sheet index.html links (style.css, shell.css, the skins, pets.css…)
+    ...new Set([...index.matchAll(/href="(?:\.\/)?(css\/[\w.-]+\.css)(?:\?v=[^"]*)?"/g)].map((m) => `${m[1]}?v=${version}`)),
     ...fs.readdirSync(path.join(root, 'js')).filter((n) => n.endsWith('.js')).map((n) => `js/${n}?v=${version}`),
-    ...fs.readdirSync(path.join(root, 'img')).map((n) => `img/${n}`),
+    // Big install icons (512 px), the share image and the background paintings are not needed offline (a gradient
+    // stands in for the paintings): they would only slow the first visit.
+    ...fs.readdirSync(path.join(root, 'img')).filter((n) => !/-512\.png$|^og-image|^bg-/.test(n)).map((n) => `img/${n}`),
   ];
   rewrite(swFile, (s) => s
     .replace("const VERSION = 'dev';", `const VERSION = '${version}';`)
-    .replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify([...local, ...cdn])};`));
+    .replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify([...local, ...cdn])};`)
+    .replace('const INTEGRITY = {};', `const INTEGRITY = ${JSON.stringify(integrity)};`));
 }
 
 console.log(`cache-bust: version ${version}, ${changed} fichier(s) modifié(s)`);

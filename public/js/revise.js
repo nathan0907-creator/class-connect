@@ -7,6 +7,8 @@ import { db, sub, plain, loadRtdb } from './fb.js';
 import { state, emit, memberName } from './state.js';
 import { h, modal, toast, toastError, confirmDialog, fmtDay } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
+import { createCounted } from './quota.js';
+import { currentKey } from './keyring.js';
 import { encryptJSON, decryptJSON, personalKey, toB64 } from './crypto.js';
 import { generate } from './ai.js';
 import { renderMarkdown } from './md.js';
@@ -43,7 +45,7 @@ export async function makeFlashcards(docs, system, count, focus) {
   const cards = (res.cards || []).map((c) => ({ front: txt(c.front, 300), back: txt(c.back, 600) })).filter((c) => c.front && c.back).slice(0, 60);
   if (!cards.length) throw new Error('L\'IA n\'a pas réussi à créer de cartes : sélectionne d\'autres cours.');
   const title = txt(res.title, 80) || 'Flashcards';
-  const ref = await addDoc(col('decks'), { by: state.me.id, count: cards.length, ...(await seal('deck', { title, cards })), created_at: serverTimestamp() });
+  const ref = await createCounted(doc(col('decks')), { by: state.me.id, count: cards.length, ...(await seal('deck', { title, cards })), created_at: serverTimestamp() });
   return { id: ref.id, title, cards };
 }
 
@@ -91,9 +93,10 @@ export function study(deck) {
       p[c.i] = { box: nextBox, due: Date.now() + BOX_DAYS[nextBox] * 864e5 };
       saveProgress(deck.id, p);
       queue.shift();
-      if (grade === 0) queue.push({ ...c, box: 0 });
+      if (grade === 0) queue.push({ ...c, box: 0, again: true });
       done++;
-      emit('activity', 'cards');
+      // No XP for a card seen again after « Pas su » (anti-glitch E11); once per card and per day, 100 a day (stats.js).
+      emit('activity', { type: 'cards', again: !!c.again, key: `${deck.id}:${c.i}` });
       show();
     };
     const rate = h('div.btn-row.flash-rate', { hidden: true },
@@ -175,6 +178,7 @@ export function openStudyRoom() {
   let tick = null;
   let room = null;
   let lastPhase = null;
+  let focusSince = null;   // performance.now() when I was first seen joined in this focus phase (anti-glitch E5)
   const phaseOf = (r) => {
     if (!r?.start) return null;
     const cycle = (r.focus + r.pause) * 60000;
@@ -188,8 +192,14 @@ export function openStudyRoom() {
     const p = phaseOf(room);
     const people = Object.keys(room?.people || {}).filter((u) => room.people[u]);
     const joined = people.includes(state.me.id);
-    if (p && !p.ended && lastPhase?.focus && !p.focus && joined) { emit('activity', 'pomodoros'); navigator.vibrate?.([80, 60, 80]); toast('🍅 Pause ! Bien joué', 'success'); }
+    if (p && !p.ended && lastPhase?.focus && !p.focus && joined) {
+      // XP only if I was here for at least 90 % of the focus time (stats.js), once per round.
+      emit('activity', { type: 'pomodoros', key: `${room.start}-${p.round}`, present: focusSince == null ? 0 : performance.now() - focusSince, focus: room.focus * 60000 });
+      navigator.vibrate?.([80, 60, 80]);
+      toast('🍅 Pause ! Bien joué', 'success');
+    }
     if (p && !p.ended && lastPhase && !lastPhase.focus && p.focus && joined) { navigator.vibrate?.(80); toast('📚 C\'est reparti !', 'info'); }
+    if (p?.focus && joined) focusSince ??= performance.now(); else focusSince = null;
     lastPhase = p;
     const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
     box.replaceChildren(
@@ -213,7 +223,7 @@ export function openStudyRoom() {
 export async function openWhiteboard() {
   const R = await loadRtdb().catch(() => null);
   if (!R) return toast('Tableau indisponible', 'error');
-  const { rtdb, ref: rref, push, onChildAdded, onValue, set: rset } = R;
+  const { rtdb, ref: rref, push, onChildAdded, onValue, set: rset, update: rupdate, serverTimestamp: now } = R;
   const W = 1200, H = 800;
   const canvas = h('canvas.board-canvas', { width: W, height: H, 'aria-label': 'Tableau blanc partagé' });
   const ctx = canvas.getContext('2d');
@@ -221,6 +231,8 @@ export async function openWhiteboard() {
   let size = 4;
   let points = [];
   let clearedAt = 0;
+  let warned = false;
+  const times = new Map();   // stroke id -> its time, even those that can't be read
   const base = `boards/${state.cls.id}`;
   const offs = [];
   const bg = () => { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); };
@@ -236,7 +248,7 @@ export async function openWhiteboard() {
     for (let i = 2; i + 1 < s.p.length; i += 2) ctx.lineTo(s.p[i], s.p[i + 1]);
     ctx.stroke();
   };
-  const key = () => state.classKeys.get(state.cls.key_epoch);
+  const key = () => currentKey();   // never a key known to be a fake (see keyring.js)
   const aad = (by) => `board|${state.cls.id}|${by}`;
   const at = (e) => { const r = canvas.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * (W / r.width)), Math.round((e.clientY - r.top) * (H / r.height))]; };
   canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); canvas.setPointerCapture(e.pointerId); points = at(e); });
@@ -254,7 +266,7 @@ export async function openWhiteboard() {
     points = [];
     try {
       const enc = await encryptJSON(key(), s, aad(state.me.id));
-      await push(rref(rtdb, `${base}/strokes`), { by: state.me.id, e: state.cls.key_epoch, iv: enc.iv, ct: enc.ciphertext, t: Date.now() });
+      await push(rref(rtdb, `${base}/strokes`), { by: state.me.id, e: state.cls.key_epoch, iv: enc.iv, ct: enc.ciphertext, t: now() });
     } catch { toast('Trait non envoyé', 'error'); }
   };
   ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => canvas.addEventListener(t, end));
@@ -267,20 +279,30 @@ export async function openWhiteboard() {
     body: h('div.draw-box', canvas, h('div.draw-tools', pens,
       h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: async () => {
         if (!(await confirmDialog('Effacer le tableau ?', 'Il sera effacé pour tout le monde.', { danger: false, label: 'Effacer' }))) return;
-        rset(rref(rtdb, `${base}/cleared_at`), Date.now()).catch(toastError);
+        // Erased strokes are really deleted (the rules allow it once the board has been cleared after them).
+        rset(rref(rtdb, `${base}/cleared_at`), now()).then(async () => {
+          const old = [...times].filter(([, t]) => t <= clearedAt).map(([id]) => id);
+          for (let i = 0; i < old.length; i += 200) {
+            await rupdate(rref(rtdb, `${base}/strokes`), Object.fromEntries(old.slice(i, i + 200).map((id) => [id, null])));
+          }
+          old.forEach((id) => times.delete(id));
+        }).catch(toastError);
       } }, 'Tout effacer'),
       h('small.muted', 'Tout le monde dessine en direct. Les traits sont chiffrés comme les messages.'))),
     onClose: () => offs.forEach((o) => o()),
   });
+  // Someone who has just joined: the server lists them within a few minutes (database.rules.json).
+  const denied = () => { if (!warned) { warned = true; toast('Le tableau s\'ouvrira dans quelques minutes : ton accès à la classe est en cours d\'activation.', 'info', 6000); } };
   offs.push(onValue(rref(rtdb, `${base}/cleared_at`), (snap) => {
     clearedAt = Number(snap.val()) || 0;
     bg();
     redraw();
-  }));
+  }, denied));
   const strokes = [];
   const redraw = () => strokes.filter((s) => s.t > clearedAt).forEach((s) => stroke(s));
   offs.push(onChildAdded(rref(rtdb, `${base}/strokes`), async (snap) => {
     const v = snap.val() || {};
+    times.set(snap.key, Number(v.t) || 0);
     const k = state.classKeys.get(v.e);
     if (!k || typeof v.iv !== 'string' || typeof v.ct !== 'string') return;
     try {
@@ -289,7 +311,7 @@ export async function openWhiteboard() {
       strokes.push(s);
       if (s.t > clearedAt) stroke(s);
     } catch { /* not from this class */ }
-  }));
+  }, denied));
 }
 
 // ------------------------------------------------------------ private grade book (only I can read it)

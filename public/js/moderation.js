@@ -4,10 +4,10 @@
 // kept 30 days) and shares that evidence with the class delegates. Reports are erased after 30 days.
 import {
   query, orderBy, limit, limitToLast, endBefore, startAfter, where, getDocs, onSnapshot, addDoc, updateDoc, deleteDoc,
-  doc, serverTimestamp, Timestamp,
+  doc, getDoc, serverTimestamp, Timestamp,
 } from 'firebase/firestore';
 import { sub, plain } from './fb.js';
-import { state, emit, memberName, isDelegate, isTeacher, isPrincipal, CHANNELS } from './state.js';
+import { state, emit, memberName, memberRawName, isDelegate, isTeacher, isPrincipal, CHANNELS, channelsFor } from './state.js';
 import { decryptMessage } from './chat.js';
 import { h, icon, modal, toast, fmtDay, fmtTime } from './ui.js';
 
@@ -24,11 +24,15 @@ const MODERATORS = {
   messages: 'aux délégués et au(x) professeur(s) principal(aux)',
   mixed_messages: 'aux délégués, aux professeurs et au(x) professeur(s) principal(aux)',
   staff_messages: 'aux professeurs de la classe',
+  announcements: 'aux délégués, aux professeurs et au(x) professeur(s) principal(aux)',
 };
+/** Who else than the reported member can read a report from that channel (a moderator never sees their own). */
+const handlersFor = (ch, reportedId) => [...state.members.values()].filter((m) => m.status === 'active' && m.id !== reportedId
+  && ((m.role === 'teacher' && (m.principal || ch !== 'messages')) || (m.role === 'delegate' && ch !== 'staff_messages')));
 /** Channels whose reports the current member handles (head teachers receive every report). */
-const moderatedChannels = () => (isPrincipal() ? ['messages', 'mixed_messages', 'staff_messages']
-  : isTeacher() ? ['mixed_messages', 'staff_messages']
-  : isDelegate() ? ['messages', 'mixed_messages'] : []);
+const moderatedChannels = () => (isPrincipal() ? ['messages', 'mixed_messages', 'staff_messages', 'announcements']
+  : isTeacher() ? ['mixed_messages', 'staff_messages', 'announcements']
+  : isDelegate() ? ['messages', 'mixed_messages', 'announcements'] : []);
 export let reports = [];
 let unsub = null;
 
@@ -54,7 +58,7 @@ async function collectEvidence(row) {
   return Promise.all(rows.map(async (r) => ({
     message_id: r.id,
     user_id: r.user_id,
-    name: memberName(r.user_id),
+    name: memberRawName(r.user_id),   // evidence: the name as typed, not starred
     created_at: r.created_at,
     deleted: !!r.deleted_at,
     reported: r.id === row.id,
@@ -67,6 +71,7 @@ export function openReport(row) {
   const reason = h('select', { required: true, 'aria-label': 'Motif' },
     Object.entries(REASONS).map(([v, l]) => h('option', { value: v }, l)));
   const comment = h('textarea', { rows: 3, maxLength: 1000, placeholder: 'Explique ce qui se passe (facultatif)' });
+  const nobody = !handlersFor(row.channel || 'messages', row.user_id).length;
   modal({
     title: 'Signaler ce message',
     wide: true,
@@ -74,6 +79,7 @@ export function openReport(row) {
       h('p.muted', `Message de ${memberName(row.user_id)} — ${fmtDay(row.created_at)} à ${fmtTime(row.created_at)}.`),
       h('label.field', h('span', 'Motif'), reason),
       h('label.field', h('span', 'Précisions'), comment),
+      nobody ? h('p.report-notice', '⚠️ Dans ta classe, personne d\'autre que la personne signalée ne peut lire ce signalement (aucun autre délégué ni prof principal). Télécharge la preuve après l\'envoi et montre-la à un adulte.') : null,
       h('div.report-notice',
         h('p', icon('lock'), ' Ton appareil va déchiffrer ce message et les 10 messages avant/après (même supprimés) pour les transmettre ',
           h('b', MODERATORS[row.channel || 'messages']), '. La personne signalée n\'est pas prévenue. Le signalement est effacé automatiquement après 30 jours.'),
@@ -108,8 +114,9 @@ export function startModeration() {
   stopModeration();
   const channels = moderatedChannels();
   if (!channels.length) return;
-  // Filtered by channel so the query only returns reports this member is allowed to read.
-  const q = query(sub(state.cls.id, 'reports'), where('channel', 'in', channels), limit(100));
+  // Filtered by channel so the query only returns reports this member is allowed to read. A moderator never sees
+  // the reports aimed at them (nor who filed them): another moderator handles those.
+  const q = query(sub(state.cls.id, 'reports'), where('channel', 'in', channels), where('reported_id', '!=', state.me.id), limit(100));
   let purged = false;
   unsub = onSnapshot(q, (snap) => {
     reports = snap.docs.map(plain).sort((a, b) => b.created_at - a.created_at);
@@ -143,11 +150,16 @@ export function reportsCard() {
 }
 
 function showReport(r) {
-  const transcript = h('div.transcript', r.evidence.map((e) => h(`div.tr-line${e.reported ? '.reported' : ''}${e.deleted ? '.deleted' : ''}`,
-    h('time', `${new Date(e.created_at).toLocaleString('fr-FR')}`),
-    h('b', e.name),
-    h('span', e.text || '—'),
-    e.deleted ? h('em', ' (supprimé)') : null)));
+  const transcript = h('div.transcript', (Array.isArray(r.evidence) ? r.evidence : []).filter((e) => e && typeof e === 'object').map((e) => {
+    const check = h('em.tr-check', ' …');
+    verifyEvidence(r, e).then((v) => { check.textContent = v; }).catch(() => { check.textContent = ' (non vérifiable)'; });
+    return h(`div.tr-line${e.reported ? '.reported' : ''}${e.deleted ? '.deleted' : ''}`,
+      h('time', `${new Date(e.created_at).toLocaleString('fr-FR')}`),
+      h('b', e.name),
+      h('span', e.text || '—'),
+      e.deleted ? h('em', ' (supprimé)') : null,
+      check);
+  }));
   const involved = r.reported_id === state.me.id;
   modal({
     title: `Signalement : ${REASONS[r.reason] || r.reason}`,
@@ -169,19 +181,35 @@ function showReport(r) {
   });
 }
 
+/**
+ * The evidence is written by the reporter's device: before acting on it, the moderator's own device decrypts the
+ * original message again (still kept, encrypted, even when deleted) and compares. A forged line shows up.
+ */
+async function verifyEvidence(r, e) {
+  if (!e?.message_id || !channelsFor().includes(r.channel)) return ' (non vérifiable depuis ton compte)';
+  const snap = await getDoc(doc(sub(state.cls.id, r.channel), String(e.message_id)));
+  if (!snap.exists()) return ' ⚠️ message introuvable (effacé ou inventé)';
+  const row = { ...plain(snap), channel: r.channel };
+  if (row.user_id !== e.user_id) return ' ⚠️ auteur différent du message original';
+  const payload = await decryptMessage(row);
+  if (!payload) return ' (illisible : ancienne clé)';
+  if (describe(payload).text === (e.text || '')) return ' ✔ conforme au message chiffré';
+  return row.edited_at ? ' ⚠️ texte différent (message modifié depuis, ou preuve fausse)' : ' ⚠️ texte différent du message original';
+}
+
 function downloadEvidence(r) {
   const lines = [
     'CLASS CONNECT — EXTRAIT DE SIGNALEMENT',
     '======================================',
-    `Classe : ${state.cls.name} — canal « ${CHANNELS[r.channel]?.label || 'Classe'} »`,
+    `Classe : ${state.cls.name_raw ?? state.cls.name} — canal « ${CHANNELS[r.channel]?.label || 'Classe'} »`,
     `Motif : ${REASONS[r.reason] || r.reason}`,
-    `Personne signalée : ${memberName(r.reported_id)} (identifiant ${r.reported_id})`,
-    `Signalé par : ${memberName(r.reporter_id)} (identifiant ${r.reporter_id})`,
+    `Personne signalée : ${memberRawName(r.reported_id)} (identifiant ${r.reported_id})`,
+    `Signalé par : ${memberRawName(r.reporter_id)} (identifiant ${r.reporter_id})`,
     `Date du signalement : ${new Date(r.created_at).toLocaleString('fr-FR')}`,
     `Conservation jusqu'au : ${new Date(r.expire_at).toLocaleString('fr-FR')}`,
     r.comment ? `Précisions : ${r.comment}` : '',
     '',
-    'Conversation (horodatage serveur Firebase, >>> = message signalé) :',
+    'Conversation (horodatage relevé par l\'appareil du signaleur, >>> = message signalé) :',
     '',
     ...r.evidence.map((e) => `${e.reported ? '>>> ' : '    '}[${new Date(e.created_at).toLocaleString('fr-FR')}] ${e.name}${e.deleted ? ' (message supprimé)' : ''} : ${e.text}`),
     '',

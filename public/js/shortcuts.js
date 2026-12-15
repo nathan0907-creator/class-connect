@@ -2,6 +2,7 @@
 import { emit } from './state.js';
 import { $, $$, h, modal } from './ui.js';
 import { openDisplay } from './display.js';
+import { allowedTabs } from './shell.js';
 
 const SHORTCUTS = [
   ['?', 'Afficher cette aide'],
@@ -43,7 +44,7 @@ export function initShortcuts() {
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       const n = Number(e.code.replace(/^(Digit|Numpad)/, ''));
       if (n >= 1 && n <= 9) {
-        const tabs = $$('.nav-item').filter((b) => b.offsetParent !== null);
+        const tabs = allowedTabs();
         if (tabs[n - 1]) { e.preventDefault(); tabs[n - 1].click(); }
         return;
       }

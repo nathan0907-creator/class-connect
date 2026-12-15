@@ -5,10 +5,14 @@ import { db, sub, plain, classRef } from './fb.js';
 import { state, on, emit, isDelegate, isDeputy, isTeacher } from './state.js';
 import { $, h, icon, modal, toast, toastError, confirmDialog, DAYS, enableTilt, busy } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
+import { createCounted } from './quota.js';
 import { postTo, ALERTS, fmtDate } from './chat.js';
+import { maskBad } from './modbot.js';
+import { mustPass } from './guard.js';
 import { compressImage } from './media.js';
 import { toB64 } from './crypto.js';
 import { generate, timetableSchema, TIMETABLE_SYSTEM, timetablePrompt } from './ai.js';
+import { parseIcs, weeklyFromIcs } from './ics.js';
 import { renderCalendar } from './calendar.js';
 import { openSolarSystem } from './cosmos.js';
 
@@ -113,6 +117,8 @@ export function startSlots() {
   stopSlots();
   unsubs.push(onSnapshot(slotsCol(), (snap) => {
     slots = snap.docs.map(plain).sort((a, b) => a.day - b.day || a.start_at.localeCompare(b.start_at));
+    // Teachers' names are no longer kept: a delegate's device erases those saved before.
+    if (isDelegate()) for (const s of slots) if (s.teacher) updateDoc(doc(slotsCol(), s.id), { teacher: '' }).catch(() => {});
     render();
     renderNextClass();
     emit('slots:loaded');
@@ -122,7 +128,8 @@ export function startSlots() {
     const out = [];
     for (const r of rows) {
       const data = await unseal('alert', r);
-      out.push({ ...r, subject: txt(data?.subject, 40), room: txt(data?.room, 20), note: txt(data?.note, 300), readable: !!data });
+      // 🤖 Masked once here: the room / note show up in the timetable, the widget and the slot card.
+      out.push({ ...r, subject: maskBad(txt(data?.subject, 40)), room: maskBad(txt(data?.room, 20)), note: maskBad(txt(data?.note, 300)), readable: !!data });
     }
     alerts = out;
     render();
@@ -226,7 +233,7 @@ function render() {
       h('b', s.subject),
       h('small', `${s.start_at} – ${s.end_at}`),
       a ? h('small.slot-alert', a.kind === 'room' ? `Salle ${a.room || '?'}` : ALERTS[a.kind]) : null,
-      height > 58 && !a ? h('small.slot-meta', [room, s.teacher].filter(Boolean).join(' · ')) : null));
+      height > 58 && !a && room ? h('small.slot-meta', room) : null));
     }
     if (d === todayIdx && nowMin > minH * 60 && nowMin < maxH * 60) {
       col.append(h('div.now-line', { style: { top: ((nowMin - minH * 60) / 60) * HOUR_PX + 'px' } }));
@@ -295,7 +302,6 @@ function openSlotDetail(s, date = nextDateOf(s)) {
       h('div.slot-detail-bar'),
       h('p', icon('calendar'), ` ${DAYS[s.day]}, ${s.start_at} – ${s.end_at}${s.week ? ` · semaine ${s.week} seulement` : ''}`),
       s.room ? h('p', icon('pin'), ` Salle ${s.room}`) : null,
-      s.teacher ? h('p', icon('users'), ` ${s.teacher}`) : null,
       upcoming.length ? h('div.alert-list', upcoming.map((a) => h(`div.alert-card.alert-${a.kind}`,
         h('b', ALERTS[a.kind]), h('span', fmtDate(a.date) + (a.kind === 'room' && a.room ? ` · salle ${a.room}` : '')),
         a.note ? h('small', a.note) : null,
@@ -329,12 +335,14 @@ function openAlertForm(s, kind, date) {
         if (!dateInput.value) throw new Error('Choisis la date');
         if (kind === 'room' && !room.value.trim()) throw new Error('Indique la nouvelle salle');
         const data = { kind, date: dateInput.value, subject: s.subject, room: room.value.trim(), note: note.value.trim() };
-        await addDoc(alertsCol(), {
+        // 🤖 Broadcast to the whole class with a notification: checked by the bot first.
+        await mustPass([data.room, data.note]);
+        await createCounted(doc(alertsCol()), {
           kind, slot_id: s.id, date: data.date, ...(await seal('alert', { subject: data.subject, room: data.room, note: data.note })),
           by: state.me.id, created_at: serverTimestamp(),
         });
         // Posted in the announcements channel too: notifications for everyone, even with the app closed.
-        await postTo('announcements', { v: 1, t: 'alert', alert: data }, { kind: 'alert' }).catch(() => {});
+        await postTo('announcements', { v: 1, t: 'alert', alert: data }, { kind: 'alert' }, { checked: true }).catch(() => {});
         toast('Classe prévenue 📢', 'success');
       } },
     ],
@@ -376,37 +384,67 @@ export function niceName(s, subject = false) {
   return /\p{Ll}/u.test(t) ? t : titleCase(t);
 }
 
-/** Cleans what the AI read: only valid slots with the lengths allowed by the security rules. */
+/**
+ * Cleans what was read (AI or iCal file): only valid slots with the lengths allowed by the security rules, no
+ * teacher's name (personal data: the timetable only keeps subjects and rooms), exact duplicates removed and
+ * back-to-back hours of the same lesson joined into one slot.
+ */
 export function cleanImported(list) {
   const used = new Map();
-  return (Array.isArray(list) ? list : []).map((s) => ({
+  const rows = (Array.isArray(list) ? list : []).map((s) => ({
     day: Number.isInteger(s?.day) && s.day >= 0 && s.day <= 5 ? s.day : -1,
     start_at: fixTime(s?.start_at), end_at: fixTime(s?.end_at),
-    subject: niceName(txt(s?.subject, 60), true).slice(0, 40), teacher: niceName(txt(s?.teacher, 60)).slice(0, 40), room: txt(s?.room, 20).trim(),
+    subject: niceName(txt(s?.subject, 60), true).slice(0, 40), teacher: '', room: txt(s?.room, 20).trim(),
     week: ['A', 'B'].includes(String(s?.week || '').trim().toUpperCase()) ? String(s.week).trim().toUpperCase() : '',
   })).filter((s) => s.day >= 0 && s.start_at && s.end_at && s.start_at < s.end_at && s.subject)
-    .map((s) => ({ ...s, color: colorFor(s.subject, used) }));
+    .sort((a, b) => a.day - b.day || a.start_at.localeCompare(b.start_at));
+  const out = [];
+  for (const s of rows) {
+    const same = (o) => o.day === s.day && o.subject.toLowerCase() === s.subject.toLowerCase() && o.week === s.week && (o.room === s.room || !o.room || !s.room);
+    if (out.some((o) => same(o) && o.start_at === s.start_at && o.end_at === s.end_at)) continue;   // duplicate
+    const prev = out.findLast?.((o) => same(o) && o.end_at === s.start_at);
+    if (prev) { prev.end_at = s.end_at; prev.room ||= s.room; continue; }                          // 2 h in a row
+    out.push({ ...s });
+  }
+  return out.map((s) => ({ ...s, color: colorFor(s.subject, used) }));
+}
+/** Lessons of the list that overlap another one of the same week (to show in the review). */
+export function overlaps(list) {
+  const bad = new Set();
+  list.forEach((a, i) => list.forEach((b, j) => {
+    if (i < j && a.day === b.day && (!a.week || !b.week || a.week === b.week) && a.start_at < b.end_at && b.start_at < a.end_at) { bad.add(i); bad.add(j); }
+  }));
+  return bad;
 }
 
 /** Import from a photo or PDF; `preset` = a file shared to the app (see share.js). */
 export function openImport(preset) {
-  const file = h('input', { type: 'file', accept: 'image/*,application/pdf', hidden: true });
+  const file = h('input', { type: 'file', accept: 'image/*,application/pdf,.ics,text/calendar', hidden: true });
+  const ics = h('input', { type: 'file', accept: '.ics,text/calendar', hidden: true });
   const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
   const body = h('div.import-tt',
-    h('p', 'Envoie une photo, une capture d\'écran (Pronote, ENT…) ou le PDF de ton emploi du temps : l\'IA le recopie, tu vérifies, et c\'est rempli.'),
-    h('div.btn-row',
-      h('button.btn.btn-primary', { type: 'button', onclick: () => file.click() }, '📄 Choisir une photo ou un PDF'),
-      h('button.btn.btn-ghost.phone-only', { type: 'button', onclick: () => camera.click() }, '📷 Prendre en photo')),
-    h('p.hint.small', icon('lock'), ' Le document est lu par l\'IA Gemini (Google) le temps de l\'analyse. Évite d\'y laisser des informations personnelles (nom, adresse…).'),
-    file, camera);
+    h('div.import-choice.card',
+      h('b', '📅 Le plus fiable : le fichier iCal (.ics)'),
+      h('p.small', 'Dans Pronote : Emploi du temps → icône « Exporter » (iCal), puis télécharge le fichier. Dans un ENT : « Exporter » ou « Synchroniser l\'agenda ». Les heures sont exactes, les semaines A/B sont trouvées toutes seules, et rien ne quitte ton appareil.'),
+      h('button.btn.btn-primary', { type: 'button', onclick: () => ics.click() }, '📅 Choisir le fichier .ics')),
+    h('div.import-choice.card',
+      h('b', '📷 Sinon : une photo, une capture ou un PDF'),
+      h('p.small', 'L\'IA recopie le tableau, puis tu vérifies avant d\'enregistrer. Astuce : une capture d\'écran nette, une semaine entière, sans zoom.'),
+      h('div.btn-row',
+        h('button.btn.btn-ghost', { type: 'button', onclick: () => file.click() }, '📄 Photo ou PDF'),
+        h('button.btn.btn-ghost.phone-only', { type: 'button', onclick: () => camera.click() }, '📷 Prendre en photo'))),
+    h('p.hint.small', icon('lock'), ' Les noms des professeurs ne sont jamais gardés : seulement la matière, la salle et les horaires. Une photo ou un PDF est lu par l\'IA Gemini (Google) le temps de l\'analyse : recadre pour ne garder que le tableau.'),
+    file, ics, camera);
   const m = modal({ title: '📷 Importer l\'emploi du temps', body, wide: true });
   const go = (f) => { if (f) analyse(f, body, m).catch((err) => { toastError(err); }); };
   file.addEventListener('change', () => go(file.files[0]));
+  ics.addEventListener('change', () => go(ics.files[0]));
   camera.addEventListener('change', () => go(camera.files[0]));
   if (preset) go(preset);
 }
 
 async function analyse(f, body, m) {
+  if (/\.ics$/i.test(f.name || '') || f.type === 'text/calendar') return analyseIcs(f, body);
   const isPdf = f.type === 'application/pdf';
   if (!isPdf && !f.type.startsWith('image/')) throw new Error('Choisis une image ou un PDF');
   if (/svg/i.test(f.type)) throw new Error('Les images SVG ne sont pas acceptées');
@@ -426,33 +464,51 @@ async function analyse(f, body, m) {
   reviewImport(rows, txt(result?.notes, 400), body, m);
 }
 
-/** Editable table of what the AI read: the delegate checks it before anything is saved. */
-function reviewImport(rows, notes, body, m) {
+/** iCal file: read on this device, no AI. */
+async function analyseIcs(f, body) {
+  if (f.size > 8 * 1024 * 1024) throw new Error('Fichier trop lourd (8 Mo max)');
+  const text = await f.text();
+  if (!/BEGIN:VCALENDAR/i.test(text)) throw new Error('Ce fichier n\'est pas un agenda iCal (.ics)');
+  const lessons = parseIcs(text);
+  const { slots: weekly, skipped, weeks } = weeklyFromIcs(lessons, state.cls?.week_a || null);
+  const notes = [
+    weeks ? `${weeks} semaine${weeks > 1 ? 's' : ''} lue${weeks > 1 ? 's' : ''} dans le fichier.` : '',
+    weeks && weeks < 3 ? 'Le fichier couvre peu de semaines : les semaines A/B ne peuvent pas être détectées, vérifie-les.' : '',
+    skipped ? `${skipped} cours ponctuel${skipped > 1 ? 's' : ''} (contrôles, sorties…) laissé${skipped > 1 ? 's' : ''} de côté.` : '',
+  ].filter(Boolean).join(' ');
+  reviewImport(cleanImported(weekly), notes, body, null, 'le fichier');
+}
+
+/** Editable table of what was read: the delegate checks it before anything is saved. */
+function reviewImport(rows, notes, body, m, source = 'l\'IA') {
+  m ||= { close: () => body.closest('.modal-backdrop')?.querySelector('.modal-head .icon-btn')?.click() };
   const tbody = h('tbody');
   const dayOpts = (v) => DAYS.map((d, i) => h('option', { value: i, selected: i === v }, d));
-  const addRow = (s = { day: 0, start_at: '08:00', end_at: '09:00', subject: '', teacher: '', room: '', week: '' }) => {
+  const addRow = (s = { day: 0, start_at: '08:00', end_at: '09:00', subject: '', room: '', week: '' }, conflict = false) => {
     const tr = h('tr',
       h('td', h('select', { name: 'day', 'aria-label': 'Jour' }, dayOpts(s.day))),
       h('td', h('input', { type: 'time', name: 'start', value: s.start_at, step: 300, 'aria-label': 'Début' })),
       h('td', h('input', { type: 'time', name: 'end', value: s.end_at, step: 300, 'aria-label': 'Fin' })),
       h('td', h('input', { name: 'subject', value: s.subject, maxLength: 40, placeholder: 'Matière', 'aria-label': 'Matière' })),
-      h('td', h('input', { name: 'teacher', value: s.teacher, maxLength: 40, placeholder: 'Prof', 'aria-label': 'Professeur' })),
       h('td', h('input', { name: 'room', value: s.room, maxLength: 20, placeholder: 'Salle', 'aria-label': 'Salle' })),
       h('td', h('select', { name: 'week', 'aria-label': 'Semaine' }, [['', 'Toutes'], ['A', 'A'], ['B', 'B']].map(([v, l]) => h('option', { value: v, selected: v === s.week }, l)))),
       h('td', h('button.icon-btn', { type: 'button', 'aria-label': 'Retirer cette ligne', onclick: () => { tr.remove(); count(); } }, '✕')));
     tr._color = s.color;
+    if (conflict) { tr.classList.add('conflict'); tr.title = 'Ce cours chevauche un autre cours : vérifie-le'; }
     tbody.append(tr);
   };
-  rows.forEach(addRow);
+  const clash = overlaps(rows);
+  rows.forEach((s, i) => addRow(s, clash.has(i)));
   const counter = h('b');
   const count = () => { counter.textContent = `${tbody.children.length} cours`; };
   count();
   const replace = h('input', { type: 'checkbox', checked: slots.length > 0 });
   body.replaceChildren(
-    h('p', rows.length ? '✅ Voilà ce que l\'IA a lu. Vérifie et corrige si besoin avant d\'enregistrer :' : '😕 L\'IA n\'a trouvé aucun cours lisible. Essaie une photo plus nette, ou ajoute les lignes à la main.'),
-    notes ? h('p.hint', '⚠️ ', notes) : null,
+    h('p', rows.length ? `✅ Voilà ce que ${source} contient. Vérifie et corrige si besoin avant d'enregistrer :` : `😕 Aucun cours lisible dans ${source}. Essaie une photo plus nette, ou ajoute les lignes à la main.`),
+    notes ? h('p.hint', 'ℹ️ ', notes) : null,
+    clash.size ? h('p.hint', `⚠️ ${clash.size} cours se chevauchent (en rouge) : vérifie les horaires ou la semaine A/B.`) : null,
     h('div.import-table-wrap', h('table.import-table',
-      h('thead', h('tr', ['Jour', 'Début', 'Fin', 'Matière', 'Prof', 'Salle', 'Semaine', ''].map((t) => h('th', t)))), tbody)),
+      h('thead', h('tr', ['Jour', 'Début', 'Fin', 'Matière', 'Salle', 'Semaine', ''].map((t) => h('th', t)))), tbody)),
     h('div.btn-row', h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: () => { addRow(); count(); } }, '＋ Ajouter une ligne'), counter),
     slots.length ? h('label.check', replace, h('span', `Remplacer l'emploi du temps actuel (${slots.length} cours) au lieu de compléter`)) : null,
     h('div.modal-actions',
@@ -468,7 +524,7 @@ async function saveImported(tbody, replace) {
   const used = new Map();
   const list = [...tbody.children].map((tr) => {
     const v = (n) => tr.querySelector(`[name="${n}"]`).value;
-    return { day: Number(v('day')), start_at: v('start'), end_at: v('end'), subject: v('subject').trim(), teacher: v('teacher').trim(), room: v('room').trim(), week: v('week'), color: tr._color };
+    return { day: Number(v('day')), start_at: v('start'), end_at: v('end'), subject: v('subject').trim(), teacher: '', room: v('room').trim(), week: v('week'), color: tr._color };
   });
   const bad = list.findIndex((s) => !s.subject || !HHMM.test(s.start_at) || !HHMM.test(s.end_at) || s.start_at >= s.end_at);
   if (bad >= 0) throw new Error(`Ligne ${bad + 1} : il manque la matière, ou l'heure de fin est avant le début`);
@@ -511,7 +567,6 @@ export function openSlotForm({ mode: formMode, action = 'add', slot = null }) {
     start: h('input', { type: 'time', name: 'start', value: base.start_at, required: true, step: 300 }),
     end: h('input', { type: 'time', name: 'end', value: base.end_at, required: true, step: 300 }),
     subject: h('input', { name: 'subject', value: base.subject, maxLength: 40, required: true, placeholder: 'Mathématiques' }),
-    teacher: h('input', { name: 'teacher', value: base.teacher, maxLength: 40, placeholder: 'Mme Curie' }),
     room: h('input', { name: 'room', value: base.room, maxLength: 20, placeholder: 'B204' }),
     week: h('select', { name: 'week' }, [['', 'Toutes les semaines'], ['A', 'Semaine A'], ['B', 'Semaine B']]
       .map(([v, l]) => h('option', { value: v, selected: v === (base.week || '') }, l))),
@@ -534,7 +589,7 @@ export function openSlotForm({ mode: formMode, action = 'add', slot = null }) {
   const slotFields = h('div.slot-fields',
     h('div.row', field('Jour', f.day), field('Début', f.start), field('Fin', f.end)),
     field('Matière', f.subject),
-    h('div.row', field('Professeur', f.teacher), field('Salle', f.room)),
+    field('Salle', f.room),
     field('Semaine', f.week),
     h('div.field', h('span', 'Couleur'), swatches));
 
@@ -553,7 +608,7 @@ export function openSlotForm({ mode: formMode, action = 'add', slot = null }) {
     const s = slots.find((x) => String(x.id) === f.slotSelect.value);
     if (s && current.action === 'modify') {
       f.day.value = s.day; f.start.value = s.start_at; f.end.value = s.end_at;
-      f.subject.value = s.subject; f.teacher.value = s.teacher; f.room.value = s.room; f.week.value = s.week || ''; color = s.color;
+      f.subject.value = s.subject; f.room.value = s.room; f.week.value = s.week || ''; color = s.color;
       swatches.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', b.title === color));
     }
     refreshTitle();
@@ -598,7 +653,7 @@ export function openSlotForm({ mode: formMode, action = 'add', slot = null }) {
     if (!form.reportValidity()) return false;
     const data = {
       day: Number(f.day.value), start_at: f.start.value, end_at: f.end.value,
-      subject: f.subject.value.trim(), teacher: f.teacher.value.trim(), room: f.room.value.trim(), color,
+      subject: f.subject.value.trim(), teacher: '', room: f.room.value.trim(), color,
     };
     if (f.week.value) data.week = f.week.value;
     const needsSlot = !['delete', 'poll'].includes(current.action);

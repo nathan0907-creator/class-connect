@@ -3,8 +3,55 @@
   "title": "Maintenance en cours",
   "message": "",
   "notice": {
-    "id": "maj-2026-11-06-devoirs",
-    "title": "📚 Nouveau : le cahier de devoirs de la classe",
-    "message": "📚 Devoirs : onglet Emploi du temps. Un prof a donné un devoir ? Ajoute-le pour toute la classe, la date du prochain cours est proposée toute seule. Coche ce que tu as fait, et un rappel arrive à 18 h pour ce qui est à rendre le lendemain.\n🟢 Messages privés : tu vois qui est en ligne, et « Vu ✓✓ » quand ton message a été lu. Tes brouillons sont gardés.\n🖥️ Appels : partage ton écran pour montrer un exercice, change de caméra (avant / arrière) sur téléphone.\n📵 Ne pas déranger : refuse automatiquement les appels quand tu travailles."
+    "id": "maj-2026-12-grande-mise-a-jour",
+    "title": "✨ Grande mise à jour de Class Connect",
+    "message": "Voici ce qui change. Tu ne verras ce message qu'une fois.",
+    "items": [
+      {
+        "icon": "🎨",
+        "title": "Deux styles au choix",
+        "text": "🌸 Sakura ou 💧 Liquid Glass : couleurs, icônes et fond animé changent. Tu peux en changer quand tu veux dans Classe → Membres → « Style de l'appli »."
+      },
+      {
+        "icon": "🧭",
+        "title": "Tout est mieux rangé",
+        "text": "4 espaces en bas de l'écran : Discussions, Agenda, Classe et Réviser. Les rubriques de chaque espace sont en haut."
+      },
+      {
+        "icon": "📞",
+        "title": "Appels de groupe",
+        "text": "Jusqu'à 8 dans le même appel, avec une sonnerie et un meilleur son. Tu choisis ton micro, ta caméra et ton haut-parleur."
+      },
+      {
+        "icon": "🥚",
+        "title": "Un compagnon pour toute la classe",
+        "text": "Un œuf vous attend dans Classe → Vie de classe. Une personne l'ouvre, les autres voient l'animation à leur prochaine connexion. 100 espèces, et il évolue si vous vous en occupez."
+      },
+      {
+        "icon": "🛡️",
+        "title": "Modération automatique",
+        "text": "Les insultes et les images choquantes sont repérées sur ton appareil avant l'envoi. Elle peut se tromper : tu peux toujours signaler un message."
+      },
+      {
+        "icon": "⭐",
+        "title": "XP plus juste",
+        "text": "Chaque activité rapporte de l'XP 2 fois par jour au maximum. Le niveau récompense la régularité, pas la répétition."
+      },
+      {
+        "icon": "📅",
+        "title": "Emploi du temps importé plus fiable",
+        "text": "Ajoute le fichier iCal (.ics) exporté de Pronote ou de l'ENT. Les noms des profs ne sont plus enregistrés."
+      },
+      {
+        "icon": "📋",
+        "title": "Messages plus pratiques",
+        "text": "Copie un message en un clic sur ordinateur. Sur téléphone, reste appuyé dessus pour voir les options."
+      },
+      {
+        "icon": "🔒",
+        "title": "Comptes mieux protégés",
+        "text": "Tu peux changer ton mot de passe et fermer tes autres sessions dans Classe → Membres → « 🔐 Sécurité ». La page Confidentialité a été mise à jour."
+      }
+    ]
   }
 }

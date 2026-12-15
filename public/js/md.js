@@ -82,11 +82,12 @@ export function renderMarkdown(src) {
 }
 
 let katexReady = null;
-/** Renders $…$ / $$…$$ formulas with KaTeX (loaded on first use). */
+/** Renders $…$ / $$…$$ formulas with KaTeX (loaded on first use, refused if the file isn't exactly the expected one: integrity here and in index.html). */
 export function renderMath(el) {
   katexReady ||= (async () => {
     if (!document.querySelector('link[data-katex]')) {
-      document.head.append(h('link', { rel: 'stylesheet', href: 'https://cdn.jsdelivr.net/npm/katex@0.18.7/dist/katex.min.css', 'data-katex': '' }));
+      document.head.append(h('link', { rel: 'stylesheet', href: 'https://cdn.jsdelivr.net/npm/katex@0.18.7/dist/katex.min.css', crossorigin: 'anonymous',
+        integrity: 'sha384-JctiRyLzXCrSoOOzFlSoWLdyzQl7OrrRnhyeBmzB6ZWtcjccUyc8lCQJqIbs3uQX', 'data-katex': '' }));
     }
     return (await import('katex/auto-render')).default;
   })();

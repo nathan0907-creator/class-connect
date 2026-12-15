@@ -83,9 +83,9 @@ npm run check   # vérifie les liens
 
 ## 🔒 Sécurité — à savoir
 
-- **Mot de passe** → PBKDF2 (310 000 itérations) → une clé pour se connecter, une autre pour chiffrer ta clé privée.
-- **Mot de passe oublié** (si e-mail renseigné) : après réinitialisation, tes clés sont régénérées et un membre en ligne
-  te retransmet automatiquement l'accès aux anciens messages.
+- **Mot de passe** → PBKDF2 → une clé pour se connecter (310 000 itérations), une autre pour chiffrer ta clé privée (600 000, coût enregistré avec la clé).
+- **Mot de passe oublié** (si e-mail renseigné) : après réinitialisation, tes clés sont régénérées ; un délégué revalide ton accès
+  (il compare ton numéro de sécurité), puis les anciens messages te sont retransmis.
 - **Empreintes de sécurité** (onglet Équipage) : compare-les en vrai pour détecter une substitution de clé.
 - Votes et emploi du temps ne sont pas chiffrés (il faut pouvoir compter) mais le bulletin est secret.
 - Un pseudo permet de retrouver l'e-mail de connexion associé (nécessaire pour se connecter par pseudo) :

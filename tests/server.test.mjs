@@ -3,6 +3,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clockIn, inQuiet, weekLetter, digestText } from '../server/clock.mjs';
+import { membersChanges, tokenAllowed } from '../server/members.mjs';
+
+test('liste des membres (règles de la base temps réel) : ajouts, rôles, départs', () => {
+  const users = new Map([
+    ['a', { class_id: 'c1', status: 'active', role: 'student' }], ['b', { class_id: 'c1', status: 'active', role: 'teacher' }],
+    ['d', { class_id: 'c2', status: 'active', role: 'delegate' }], ['e', { class_id: null, status: 'active', role: 'student' }],
+  ]);
+  assert.deepEqual(membersChanges(null, users), { 'members/c1/a': 'student', 'members/c1/b': 'teacher', 'members/c2/d': 'delegate' });
+  assert.deepEqual(membersChanges({ c1: { a: 'student', b: 'student', d: 'student', x: 'student' }, c2: { d: 'delegate' } }, users), {
+    'members/c1/b': 'teacher', 'members/c1/d': null, 'presence/c1/d': null, 'members/c1/x': null, 'presence/c1/x': null,
+  });
+  assert.deepEqual(membersChanges({ c1: { a: 'student', b: 'teacher' }, c2: { d: 'delegate' } }, users), {});
+});
+
+test('notifications : plus rien vers les appareils d\'une session fermée', () => {
+  assert.equal(tokenAllowed({ at: 100 }, {}), true);              // jamais utilisé : comme avant
+  assert.equal(tokenAllowed({}, undefined), true);
+  assert.equal(tokenAllowed({ at: 100 }, { sessions_after: 200 }), false);
+  assert.equal(tokenAllowed({ at: 250 }, { sessions_after: 200 }), true);
+});
 
 test('horloge de l\'appareil selon son fuseau', () => {
   const d = new Date('2026-09-25T05:30:00Z');   // vendredi, 7 h 30 à Paris (heure d'été)

@@ -11,6 +11,9 @@ let typingChannel = null;
 let wantedChannel = null;   // channel opened before presence was started
 let lastTyping = 0;
 let session = 0;            // a newer start/stop cancels a start still loading
+let retry = null;
+let again = () => {};
+const RETRY = 60_000;
 
 export async function startPresence(classId) {
   stopPresence();
@@ -19,17 +22,22 @@ export async function startPresence(classId) {
   if (!R || mySession !== session) return;
   const { rtdb, ref, onValue, onDisconnect, set } = R;
   cid = classId;
+  // Only the members listed by the server may read or write here (database.rules.json). Someone just approved is added
+  // within a few minutes: refused until then, tried again every minute.
+  again = () => { if (mySession === session) { clearTimeout(retry); retry = setTimeout(() => startPresence(classId), RETRY); } };
   const mine = ref(rtdb, `presence/${cid}/${state.me.id}`);
 
   offs.push(onValue(ref(rtdb, '.info/connected'), async (snap) => {
     if (!snap.val()) return;
-    await onDisconnect(mine).remove();
-    await set(mine, true);
+    try {
+      await onDisconnect(mine).remove();
+      await set(mine, true);
+    } catch { again(); }
   }));
   offs.push(onValue(ref(rtdb, `presence/${cid}`), (snap) => {
     state.online = new Set(Object.keys(snap.val() || {}));
     emit('presence');
-  }));
+  }, () => again()));
   // The chat opens its channel before presence starts: begin watching typing now.
   if (wantedChannel) watchTyping(wantedChannel);
 }
@@ -49,12 +57,13 @@ export function watchTyping(channel) {
   typingOffs.push(onChildAdded(ref(rtdb, path), (snap) => {
     // Ignore stale entries replayed on subscribe.
     if (Date.now() - (snap.val() || 0) < 5000) typing(snap);
-  }));
-  typingOffs.push(onChildChanged(ref(rtdb, path), typing));
+  }, () => again()));
+  typingOffs.push(onChildChanged(ref(rtdb, path), typing, () => {}));
 }
 
 export function stopPresence() {
   session++;
+  clearTimeout(retry);
   offs.forEach((off) => off());
   typingOffs.forEach((off) => off());
   offs = [];

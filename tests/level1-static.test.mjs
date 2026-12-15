@@ -70,6 +70,25 @@ test('scripts externes : uniquement des CDN connus, avec une version figée', ()
   }
 });
 
+test('bibliothèques de jsDelivr : toujours avec une empreinte d\'intégrité, jamais un fichier fabriqué à la volée', () => {
+  const map = JSON.parse(read(path.join(pub, 'index.html')).match(/<script type="importmap">(.*?)<\/script>/s)[1]);
+  for (const url of Object.values(map.imports).filter((u) => u.includes('jsdelivr'))) assert.match(map.integrity?.[url] || '', /^sha384-[A-Za-z0-9+/]{64}$/, url);
+  for (const f of publicFiles.filter((x) => /\.(js|html)$/.test(x))) assert.ok(!/cdn\.jsdelivr\.net[^'"\s]*\/\+esm/.test(read(f)), rel(f));
+  for (const f of publicFiles.filter((x) => x.endsWith('.js'))) {
+    assert.ok(!/import\(\s*'https:\/\/cdn\.jsdelivr/.test(read(f)), `${rel(f)} : passer par la carte d'import (avec empreinte)`);
+    for (const m of read(f).matchAll(/rel: 'stylesheet',[^}]*jsdelivr[^}]*/g)) assert.match(m[0], /integrity: 'sha384-/, rel(f));
+  }
+});
+
+test('journaux publics du passage GitHub : ni nom de classe, ni type de message, ni message d\'erreur brut', () => {
+  const s = read(path.join(root, 'server', 'cron.mjs'));
+  for (const line of s.split('\n').filter((l) => /\blog\(|console\.(log|error)\(/.test(l))) {
+    for (const m of line.matchAll(/(?:\blog|console\.(?:log|error))\((.*)$/g)) {
+      assert.ok(!/className|display_name|\bcid\b|\buid\b|err\.(message|stack)|ch\.label/.test(m[1]), line.trim());
+    }
+  }
+});
+
 test('pas d\'eval, de new Function ni de document.write', () => {
   for (const f of publicFiles.filter((x) => x.endsWith('.js'))) {
     const s = read(f);
@@ -133,6 +152,7 @@ test('après la construction du site (versions ajoutées), la CSP reste valide',
       assert.equal(s, withCsp(s), f);
     }
     assert.match(fs.readFileSync(path.join(tmp, 'public', 'cgu.html'), 'utf8'), /consent\.js\?v=test1/);
+    assert.match(fs.readFileSync(path.join(tmp, 'public', 'sw.js'), 'utf8'), /const INTEGRITY = \{"https:\/\/cdn\.jsdelivr[^\n]*sha384-/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 

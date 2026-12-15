@@ -40,3 +40,15 @@ export const channelsFor = () => (isTeacher() ? ['staff_messages', 'mixed_messag
 /** Who may write announcements (everyone else can only post a "prof absent / salle changée" alert there). */
 export const canAnnounce = () => isDelegate() || isDeputy() || isTeacher();
 export const memberName = (id) => state.members.get(id)?.display_name || 'Ancien membre';
+/** The name as the member typed it (not starred by the bot): for report evidence only, never for display. */
+export const memberRawName = (id) => { const m = state.members.get(id); return m?.raw_name || m?.display_name || 'Ancien membre'; };
+
+/** Unsent drafts are plain text in localStorage: they don't outlive the session (shared computers, family tablets). */
+export function wipeLocalDrafts() {
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+    keys.filter((k) => k && (k.startsWith('cc-draft-') || k.startsWith('cc-pm-draft-') || k === 'cc-ai-msg-ok'))
+      .forEach((k) => localStorage.removeItem(k));
+  } catch { /* storage unavailable */ }
+}

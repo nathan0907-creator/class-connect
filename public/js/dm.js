@@ -7,9 +7,13 @@ import {
 import { sub, plain } from './fb.js';
 import { state, on, emit, isDelegate, isPrincipal, isTeacher, memberName } from './state.js';
 import { generateClassKey, wrapClassKey, unwrapClassKey, encryptJSON, decryptJSON } from './crypto.js';
+import { trustedOnly } from './pins.js';
 import { notify } from './notify.js';
-import { $, $$, h, icon, avatar, toast, toastError, fmtTime, fmtDay, linkify, modal } from './ui.js';
-import { badWord, maskBad } from './modbot.js';
+import {
+  $, $$, h, icon, avatar, toast, toastError, fmtTime, fmtDay, linkify, modal, copyText, msgActionBar, bindMessagePress,
+} from './ui.js';
+import { maskBad } from './modbot.js';
+import { allowText } from './guard.js';
 import { pmUnread } from './pm.js';
 
 let root;
@@ -58,7 +62,7 @@ async function keyFor(t) {
 async function shareMissing(t) {
   const key = await keyFor(t);
   if (!key) return;
-  const missing = participants(t).filter((m) => t.keys?.[m.id]?.to_public_key !== m.public_key);
+  const missing = await trustedOnly(participants(t).filter((m) => t.keys?.[m.id]?.to_public_key !== m.public_key));
   if (!missing.length) return;
   const patch = { updated_at: serverTimestamp() };
   for (const m of missing) patch[`keys.${m.id}`] = await wrapFor(key, t.student_id, m);
@@ -71,7 +75,10 @@ export function initDM() {
   $$('[data-open-dm]').forEach((b) => b.addEventListener('click', () => emit('goto', 'dm')));
   on('panel', (name) => { if (name === 'dm') { if (!isInbox() && !current) openThread(state.me.id); render(); markSeen(); } });
   on('members', () => { render(); threads.forEach((t) => shareMissing(t)); });
+  on('pins', () => threads.forEach((t) => shareMissing(t)));
   on('profiles', render);
+  // Long press (phone, tablet) → « Copier »; tap (tablet) → action bar. The container is never replaced.
+  bindMessagePress(root.querySelector('.dm-messages'));
 }
 
 export function startDM() {
@@ -165,7 +172,7 @@ async function send(text, sid = current) {
     key = await generateClassKey();
     const draft = { student_id: sid, include_principal: false };
     const wraps = {};
-    for (const m of participants(draft)) wraps[m.id] = await wrapFor(key, sid, m);
+    for (const m of await trustedOnly(participants(draft))) wraps[m.id] = await wrapFor(key, sid, m);
     if (!wraps[state.me.id]) wraps[state.me.id] = await wrapFor(key, sid, state.me);
     await setDoc(threadRef(sid), { ...draft, keys: wraps, last_at: serverTimestamp(), last_by: state.me.id, updated_at: serverTimestamp() });
     keys.set(sid, key);
@@ -252,22 +259,44 @@ function render() {
 function renderMessages(rows) {
   const box = root.querySelector('.dm-messages');
   let lastDay = '';
+  // The bar opened by a tap (tablet) stays open when the list is drawn again.
+  const openId = box.querySelector('.msg.show-actions')?.dataset.id;
+  // Drawn again without a new message: whoever scrolled up (e.g. to copy an older message) stays there.
+  const lastId = rows[rows.length - 1]?.id || '';
+  const stay = !!lastId && box.dataset.last === lastId && box.scrollHeight - box.scrollTop - box.clientHeight > 80;
+  const top = box.scrollTop;
   box.replaceChildren(...rows.flatMap((r) => {
     const out = [];
     const day = fmtDay(r.created_at);
     if (day !== lastDay) { out.push(h('div.day-sep', h('span', day))); lastDay = day; }
     const mine = r.user_id === state.me.id;
     const author = state.members.get(r.user_id);
-    out.push(h(`div.msg.dm-msg${mine ? '.mine' : ''}`,
+    const shown = r.text == null ? null : maskBad(r.text);
+    // Copied as displayed (masked words stay masked).
+    const actions = shown == null ? [] : [{ icon: 'copy', label: 'Copier', title: 'Copier le texte', run: () => copyText(shown) }];
+    // 🤖 Delegates and the head teacher handle reports here: what the bot masked stays one tap away (« Voir »), so
+    // they can read the evidence a student quotes.
+    const textEl = shown == null ? null : h('div.text', linkify(shown));
+    const reveal = textEl && isInbox() && shown !== r.text ? h('button.link-btn.mod-reveal', { type: 'button', onclick: (e) => {
+      const open = textEl.dataset.raw === '1';
+      textEl.replaceChildren(linkify(open ? shown : r.text));
+      textEl.dataset.raw = open ? '' : '1';
+      e.currentTarget.textContent = open ? '👁 Voir le texte masqué' : '🙈 Masquer à nouveau';
+    } }, '👁 Voir le texte masqué') : null;
+    const el = h(`div.msg.dm-msg${mine ? '.mine' : ''}${openId && r.id === openId ? '.show-actions' : ''}`, { dataset: { id: r.id } },
       h('div.msg-avatar', avatar(author, 30)),
       h('div.msg-body',
         h('div.msg-head', h('b', { style: { color: author?.color } }, memberName(r.user_id)),
           author?.role === 'teacher' ? h('span.role-badge.teacher', '🎓') : author?.role === 'delegate' ? h('span.role-badge', '★') : null,
           h('time', fmtTime(r.created_at))),
-        h('div.bubble', r.text == null ? h('span.locked-text', icon('lock'), ' Message illisible pour l\'instant') : h('div.text', linkify(maskBad(r.text)))))));
+        h('div.bubble', shown == null ? h('span.locked-text', icon('lock'), ' Message illisible pour l\'instant') : [textEl, reveal])),
+      actions.length ? msgActionBar(actions) : null);
+    el._actions = actions;
+    out.push(el);
     return out;
   }));
-  box.scrollTop = box.scrollHeight;
+  box.dataset.last = lastId;
+  box.scrollTop = stay ? top : box.scrollHeight;
 }
 
 function pickStudent() {
@@ -281,12 +310,14 @@ function pickStudent() {
 }
 
 export function bindDMComposer() {
-  const form = $('#panel-dm .dm-composer');
+  // .dm-view: the private-messages composer (pm-view) also has the dm-composer class and comes first in the page.
+  const form = $('#panel-dm .dm-view .dm-composer');
   const input = form.querySelector('textarea');
   const submit = async () => {
     const text = input.value.trim();
     if (!text || !current) return;
-    if (badWord(text)) return toast('🤖 Message bloqué par la modération automatique : langage vulgaire ou inapproprié. Reformule ton message.', 'error', 6000);
+    // 🤖 Never blocked here: a student must be able to quote the insult they received. Help card if needed.
+    await allowText(text, { mode: 'report' });
     input.value = '';
     try { await send(text); } catch (err) { input.value = text; toastError(err); }
   };

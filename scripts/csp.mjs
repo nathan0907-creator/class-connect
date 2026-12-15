@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPTS = [
   'https://www.gstatic.com/firebasejs/12.19.0/',
-  'https://cdn.jsdelivr.net/npm/three@0.170.0/',
   'https://cdn.jsdelivr.net/npm/katex@0.18.7/',
   'https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/',
   'https://cdn.jsdelivr.net/npm/nsfwjs@4.2.1/',                                  // photo check (modbot.js), integrity-checked

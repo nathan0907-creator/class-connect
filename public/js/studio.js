@@ -2,6 +2,7 @@
 // Drawings and memes become ordinary (encrypted) images; the wheel posts its result as a message.
 import { state } from './state.js';
 import { h, modal, toast } from './ui.js';
+import { mustPass } from './guard.js';
 
 const PALETTE = ['#ffffff', '#000000', '#ff5f7a', '#ffb547', '#ffe14d', '#3dffa8', '#00d4ff', '#7c5cff', '#ff4fd8'];
 const toBlob = (canvas, type = 'image/png', q) => new Promise((r) => canvas.toBlob(r, type, q));
@@ -132,6 +133,8 @@ export function openMeme() {
         { label: 'Annuler' },
         { label: 'Envoyer le mème', variant: 'btn-primary', onClick: async () => {
           if (!img) throw new Error('Choisis d\'abord une image');
+          // 🤖 The captions are drawn into the picture: the bot reads them before (the picture itself is checked when sent).
+          await mustPass([top.value, bottom.value]);
           done = true;
           const blob = await toBlob(canvas, 'image/jpeg', 0.9);
           resolve(new File([blob], 'meme.jpg', { type: 'image/jpeg' }));
@@ -189,10 +192,16 @@ export function openWheel() {
     draw();
     let winner = null;
     let spinning = false;
+    const checked = new Set();
     const spin = () => {
       const list = entries();
       if (list.length < 2) return toast('Il faut au moins 2 choix', 'error');
       if (spinning) return;
+      // 🤖 Custom choices are shown to the class with the result: checked before the wheel turns.
+      if (custom.value.trim() && !checked.has(custom.value)) {
+        mustPass(list).then(() => { checked.add(custom.value); spin(); }).catch(() => {});
+        return;
+      }
       spinning = true;
       const pick = crypto.getRandomValues(new Uint32Array(1))[0] % list.length;
       const step = (Math.PI * 2) / list.length;

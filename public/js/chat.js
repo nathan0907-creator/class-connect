@@ -19,16 +19,20 @@ import { bannedIn, maskBanned, isMuted, slowSeconds } from './admin.js';
 import { play } from './sounds.js';
 import { textEgg } from './cosmos.js';
 import {
-  openTools, renderPoll, openSearch, openGallery, openPinnedAll, openThread, translate, transcribe, forward,
+  openTools, renderPoll, openSearch, openGallery, openPinnedAll, openThread, forward,
 } from './chatplus.js';
 import { gameCard, quizCard, GAMES } from './games.js';
-import { $, h, icon, avatar, toast, toastError, fmtTime, fmtDay, fmtSize, linkify, confirmDialog } from './ui.js';
-import { badWord, maskBad, checkImage } from './modbot.js';
+import {
+  $, h, icon, avatar, toast, toastError, fmtTime, fmtDay, fmtSize, linkify, confirmDialog,
+  copyText, isTouch, isTablet, openSheet, closeSheet, toggleActions, closeActions,
+} from './ui.js';
+import { maskBad } from './modbot.js';
+import { allowText, mustPass, mediaOk, reportChip, shieldMedia, rememberSent } from './guard.js';
 
 const PAGE = 50;
 const GROUP_MS = 5 * 60 * 1000;
 const EDIT_MS = 15 * 60 * 1000;   // same limit as the security rules
-const EMOJIS = ['😀','😂','🥹','😍','😎','🤔','😴','😭','😡','🤯','🥳','🤝','👍','👎','👏','🙏','💪','🔥','✨','🚀','🌌','🪐','⭐','🌙','☄️','👽','🛸','🌍','❤️','💜','💙','💯','✅','❌','⚠️','📚','📝','📅','⏰','🎉','🎮','⚽','🍕','☕','🎧','📸','🤫','👀'];
+const EMOJIS = ['😀','😂','🥺','😍','😎','🤔','😴','😭','😡','🤯','🥳','🤝','👍','👎','👏','🙏','💪','🔥','✨','🚀','🌌','🪐','⭐','🌙','☄️','👽','🛸','🌍','❤️','💜','💙','💯','✅','❌','⚠️','📚','📝','📅','⏰','🎉','🎮','⚽','🍕','☕','🎧','📸','🤫','👀'];
 /** Reactions (same list as the security rules): the first 8 are offered first, the others behind "＋". */
 export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '🎉', '🚀',
   '👏', '🙏', '💯', '😍', '🤔', '😡', '😭', '🥳', '😎', '🤯', '👀', '✅', '❌', '💀', '🫡', '🤝',
@@ -67,6 +71,9 @@ const dayFmtLong = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'num
 export const fmtDate = (ymd) => { const [y, m, d] = ymd.split('-').map(Number); return dayFmtLong.format(new Date(y, m - 1, d)); };
 /** One line describing a message (notifications, replies, pinned bar). */
 export function payloadPreview(p) {
+  return maskBad(rawPreview(p));
+}
+function rawPreview(p) {
   if (!p) return '🔒 message chiffré';
   if (p.t === 'alert') return `${ALERTS[p.alert.kind]} · ${p.alert.subject} · ${fmtDate(p.alert.date)}`;
   if (p.t === 'poll') return `${p.poll.wyr ? '🤔' : '📊'} ${p.poll.q}`;
@@ -82,7 +89,7 @@ let modeBar;
 export const composeMode = () => ({ ...compose });
 export function setComposeMode(key, value) {
   compose[key] = value;
-  if (key === 'ephemeral' && value) toast('⏳ Tes prochains messages disparaîtront au bout de 24 h', 'info');
+  if (key === 'ephemeral' && value) toast('⏳ Tes prochains messages seront cachés au bout de 24 h, puis effacés après 30 jours (gardés chiffrés en cas de harcèlement). Attention : on peut toujours faire une capture d\'écran.', 'info', 8000);
   if (key === 'blur' && value) toast('🙈 Tes prochaines photos et vidéos seront floutées jusqu\'à ce qu\'on touche', 'info');
   renderModes();
 }
@@ -345,6 +352,8 @@ function onModified(row) {
   const before = el._row;
   row.channel = before.channel;
   el._row = row;
+  // The buttons keep a reference to the row: rebuilt so that pin / reactions are not stale.
+  refreshActions(el);
   el.classList.toggle('pinned', !!row.pinned);
   renderReactions(el);
   if (row.created_at && Number(el.dataset.ts) !== row.created_at) {
@@ -463,9 +472,12 @@ function renderReactions(el) {
 
 /** Toggles my reaction (one per message; choosing another one replaces it). */
 function react(row, emoji) {
+  // The picker may still hold an old copy of the row: take the one on screen (anti-glitch E8).
+  row = list.querySelector(`[data-id="${row.id}"]`)?._row || row;
   const mine = row.reactions?.[state.me.id];
   updateDoc(doc(messagesCol(), row.id), { [`reactions.${state.me.id}`]: mine === emoji ? deleteField() : emoji })
-    .then(() => { if (mine !== emoji) emit('activity', 'reactions'); })
+    // XP for a first reaction to someone else's message only; the key makes it count once, even after removing it.
+    .then(() => { if (!mine) emit('activity', { type: 'reactions', key: row.id, own: row.user_id === state.me.id }); })
     .catch(toastError);
 }
 
@@ -522,23 +534,24 @@ function refreshAuthors() {
   }
 }
 
-/** What can be done with a message (shared by the hover buttons and the phone long-press sheet). */
-function messageActions(row) {
+/** What can be done with a message (shared by the action bar and the long-press / « ⋯ » sheet). `bar`: only the bar's. */
+function messageActions(row, bar = false) {
   const out = [{ icon: 'reply', label: 'Répondre', run: () => startReply(row) }];
   const p = decrypted.get(row.id);
   const text = p?.text;
   const el = () => list.querySelector(`[data-id="${row.id}"]`);
   if (text) {
-    out.push({ icon: 'edit', label: 'Copier le texte', run: () => navigator.clipboard.writeText(text).then(() => toast('Texte copié 📋'), () => toast('Copie impossible', 'error')), sheetOnly: true });
+    // The text as shown in the bubble (masked words stay masked), read when clicked (it may have been edited since).
+    out.push({ icon: 'copy', label: 'Copier', title: 'Copier le texte',
+      run: () => copyText(maskBad(maskBanned(decrypted.get(row.id)?.text || text))) });
   }
   if (p?.t === 'text' && row.user_id === state.me.id && Date.now() - row.created_at < EDIT_MS) {
     out.push({ icon: 'edit', label: 'Modifier', run: () => startEdit(row), sheetOnly: true });
   }
-  const hasReplies = loadedRows().some((r) => decrypted.get(r.id)?.reply?.id === row.id);
+  // (sheet only: not worth scanning every loaded message each time a bar is rebuilt)
+  const hasReplies = !bar && loadedRows().some((r) => decrypted.get(r.id)?.reply?.id === row.id);
   if (p?.reply?.id || hasReplies) out.push({ icon: 'chat', label: 'Voir le fil', run: () => openThread(row), sheetOnly: true });
   if (p) out.push({ icon: 'send', label: 'Transférer', run: () => forward(row), sheetOnly: true });
-  if (text) out.push({ icon: 'sparkles', label: 'Traduire (IA)', run: () => translate(row, el()), sheetOnly: true });
-  if (p?.t === 'audio') out.push({ icon: 'mic', label: 'Transcrire (IA)', run: () => transcribe(row, el()), sheetOnly: true });
   if (moderates(row.channel)) {
     out.push({ icon: 'pin', label: row.pinned ? 'Désépingler' : 'Épingler', title: 'Épingler / désépingler',
       run: () => moderate(row, 'pin', { pinned: !row.pinned }).catch(toastError) });
@@ -571,61 +584,57 @@ function moderate(row, action, change) {
   return batch.commit();
 }
 
+/**
+ * The bar beside a message: Réagir, then the actions that are not sheet-only (Répondre, Copier, Épingler, Signaler,
+ * Supprimer), then « ⋯ ». Computers see it on hover; tablets when the message is tapped; phones never (long press).
+ */
 function actionButtons(row) {
+  // A mouse click must not leave the bar stuck on screen (:focus-within); on a tablet the bar closes after use.
+  const done = (e) => { if (e.detail) e.currentTarget.blur(); closeActions(); };
   return [
-    h('button.icon-btn', { title: 'Réagir', 'aria-label': 'Réagir', onclick: (e) => openReactionPicker(e.currentTarget, row) }, icon('smile')),
-    ...messageActions(row).filter((a) => !a.sheetOnly).map((a) => h('button.icon-btn', {
-      title: a.title || a.label, 'aria-label': a.title || a.label, onclick: a.run,
+    h('button.icon-btn', { type: 'button', title: 'Réagir', 'aria-label': 'Réagir', onclick: (e) => { const btn = e.currentTarget; done(e); openReactionPicker(btn, row); } }, icon('smile')),
+    ...messageActions(row, true).filter((a) => !a.sheetOnly).map((a) => h('button.icon-btn', {
+      type: 'button', title: a.title || a.label, 'aria-label': a.title || a.label, onclick: (e) => { done(e); a.run(); },
     }, icon(a.icon))),
-    // Everything else (edit, forward, translate, thread…) in the same sheet as the long press on a phone.
-    h('button.icon-btn', { title: 'Plus d\'options', 'aria-label': 'Plus d\'options', onclick: (e) => openMessageSheet(e.currentTarget.closest('.msg')) }, '⋯'),
+    // Everything else (edit, forward, thread…) in the same sheet as the long press on a phone.
+    h('button.icon-btn', { type: 'button', title: 'Plus d\'options', 'aria-label': 'Plus d\'options', onclick: (e) => { const m = e.currentTarget.closest('.msg'); done(e); openMessageSheet(m); } }, '⋯'),
   ];
 }
+/**
+ * Rebuilds the bar of a message from its current row and decrypted payload. The bar is first built before the message
+ * is decrypted (no « Copier » yet), so this runs again once it is (fillBubble) and when the message changes (onModified).
+ */
+function refreshActions(el) {
+  const bar = el.querySelector('.msg-actions');
+  if (!bar || !el._row) return;
+  const focused = bar.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+  bar.replaceChildren(...actionButtons(el._row));
+  if (focused) [...bar.children].find((b) => b.getAttribute('aria-label') === focused)?.focus({ preventScroll: true });
+}
 
-// ------------------------------------------------------------ phone: long press → options sheet
-const isTouch = () => matchMedia('(hover: none) and (pointer: coarse)').matches;
-
+// ------------------------------------------------------------ long press (touch) or « ⋯ » → options sheet
 function openMessageSheet(el) {
   const row = el._row;
-  closeMessageSheet();
-  navigator.vibrate?.(12);
-  el.classList.add('held');
-  const close = () => closeMessageSheet();
   const mine = row.reactions?.[state.me.id];
-  const sheet = h('div.msg-sheet', { role: 'dialog', 'aria-label': 'Options du message' },
-    h('div.sheet-grip'),
-    h('div.sheet-reactions', QUICK.map((e) => h(`button${e === mine ? '.mine' : ''}`, {
-      type: 'button', 'aria-label': `Réagir ${e}`, onclick: () => { close(); react(row, e); },
-    }, e)), h('button', { type: 'button', 'aria-label': 'Plus de réactions', onclick: (ev) => {
-      ev.currentTarget.parentElement.replaceChildren(...REACTIONS.map((e) => h(`button${e === mine ? '.mine' : ''}`, {
-        type: 'button', 'aria-label': `Réagir ${e}`, onclick: () => { close(); react(row, e); },
-      }, e)));
-    } }, '＋')),
-    h('div.sheet-actions', messageActions(row).map((a) => h(`button.sheet-action${a.danger ? '.danger' : ''}`, {
-      type: 'button', onclick: () => { close(); a.run(); },
-    }, icon(a.icon), h('span', a.label)))),
-    h('button.sheet-cancel', { type: 'button', onclick: close }, 'Annuler'));
-  const backdrop = h('div.sheet-backdrop', { onclick: (e) => { if (e.target === backdrop) close(); } }, sheet);
-  document.body.append(backdrop);
-  requestAnimationFrame(() => backdrop.classList.add('open'));
-  history.pushState({ ccSheet: true }, '');
+  const pick = (e) => h(`button${e === mine ? '.mine' : ''}`, {
+    type: 'button', 'aria-label': `Réagir ${e}`, onclick: () => { closeSheet(); react(row, e); },
+  }, e);
+  const reactions = h('div.sheet-reactions', QUICK.map(pick), h('button', { type: 'button', 'aria-label': 'Plus de réactions', onclick: (ev) => {
+    ev.currentTarget.parentElement.replaceChildren(...REACTIONS.map(pick));
+  } }, '＋'));
+  closeActions();
+  openSheet({ el, top: reactions, actions: messageActions(row) });
 }
-function closeMessageSheet(fromHistory = false) {
-  const backdrop = document.querySelector('.sheet-backdrop');
-  document.querySelectorAll('.msg.held').forEach((m) => m.classList.remove('held'));
-  if (!backdrop) return;
-  backdrop.classList.remove('open');
-  setTimeout(() => backdrop.remove(), 250);
-  if (!fromHistory && history.state?.ccSheet) history.back();
-}
-// The phone's back button closes the sheet instead of leaving the app.
-window.addEventListener('popstate', () => closeMessageSheet(true));
+
+/** Taps that only open what was tapped (photo viewer, voice seek…), never the action bar. */
+const TAP_SKIP = 'img, .media, .voice-track, input, label, select, textarea, .reaction-pop';
 
 /**
- * Phone gestures on messages, like in messaging apps:
- *  - long press (≈ 0.45 s without moving) → options sheet
+ * Touch gestures on messages, like in messaging apps:
+ *  - long press (≈ 0.45 s without moving) → options sheet (phones and tablets)
  *  - swipe right → reply
  *  - double tap → ❤️
+ *  - tap (or a mouse click on a tablet) → shows / hides the action bar (tablets only: phones have no bar)
  */
 function bindLongPress() {
   let timer = null;
@@ -646,11 +655,13 @@ function bindLongPress() {
 
   list.addEventListener('pointerdown', (e) => {
     held = false;
-    if (e.pointerType === 'mouse' || !isTouch()) return;
+    // Computers: hover bar (CSS). On a touch screen, a mouse or trackpad (iPad with a keyboard) clicks like a finger taps
+    // (the bar never shows on hover there); swipe and double tap stay for fingers (a mouse has its double click).
+    if (!isTouch() || (e.pointerType === 'mouse' && e.button !== 0)) { el = null; return; }
     const m = e.target.closest('.msg');
     if (!m?._row || m.classList.contains('pending') || e.target.closest('a, button, video')) { el = null; return; }
     el = m;
-    start = { x: e.clientX, y: e.clientY, t: Date.now() };
+    start = { x: e.clientX, y: e.clientY, t: Date.now(), mouse: e.pointerType === 'mouse' };
     swiping = false;
     timer = setTimeout(() => { timer = null; held = true; openMessageSheet(m); }, 450);
   }, true);
@@ -660,7 +671,7 @@ function bindLongPress() {
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     if (Math.hypot(dx, dy) > 10) cancelTimer();
-    if (!swiping && dx > 14 && Math.abs(dy) < dx * 0.6) swiping = true;
+    if (!swiping && !start.mouse && dx > 14 && Math.abs(dy) < dx * 0.6) swiping = true;
     if (swiping) {
       bodyOf(el).style.transform = `translateX(${Math.max(0, Math.min(dx, SWIPE + 24))}px)`;
       const ready = dx >= SWIPE;
@@ -671,16 +682,25 @@ function bindLongPress() {
 
   const end = (e) => {
     cancelTimer();
+    // The "click" that may follow a long press comes right away: after that, nothing more to swallow (keyboard clicks…).
+    if (held) setTimeout(() => { held = false; }, 400);
     if (!el || !start) return;
     const m = el;
     if (swiping) {
       if (e.type === 'pointerup' && e.clientX - start.x >= SWIPE) startReply(m._row);
       resetSwipe(m);
-    } else if (e.type === 'pointerup' && !held && Date.now() - start.t < 250 && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10) {
-      // Two quick taps on the same message = ❤️
+    } else if (e.type === 'pointerup' && !held && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10) {
+      // Two quick taps on the same message = ❤️ (the bar opened by the first tap closes again).
       const now = Date.now();
-      if (lastTap.id === m._row.id && now - lastTap.t < 320) { lastTap = { id: null, t: 0 }; doubleTapLove(m); }
-      else lastTap = { id: m._row.id, t: now };
+      const quick = !start.mouse && now - start.t < 250;
+      if (quick && lastTap.id === m._row.id && now - lastTap.t < 320) {
+        lastTap = { id: null, t: 0 };
+        m.classList.remove('show-actions');
+        doubleTapLove(m);
+      } else {
+        lastTap = quick ? { id: m._row.id, t: now } : { id: null, t: 0 };
+        if (isTablet() && !e.target.closest(TAP_SKIP)) toggleActions(list, m);
+      }
     }
     el = null;
     start = null;
@@ -689,20 +709,32 @@ function bindLongPress() {
 
   // The finger lifting after a long press must not also "click" (e.g. open the photo viewer).
   list.addEventListener('click', (e) => { if (held) { held = false; e.preventDefault(); e.stopPropagation(); } }, true);
-  // Android fires "contextmenu" on long press: keep our sheet instead of the browser menu.
-  list.addEventListener('contextmenu', (e) => { if (isTouch() && e.target.closest('.msg')) e.preventDefault(); });
+  // Android fires "contextmenu" on long press: keep our sheet instead of the browser menu (links keep theirs: « Copier le lien »,
+  // since a long press on a link does not open the sheet).
+  list.addEventListener('contextmenu', (e) => { if (isTouch() && e.target.closest('.msg') && !e.target.closest('a')) e.preventDefault(); });
 }
 
-/** Moderators' clients permanently erase messages (and their media) deleted more than 30 days ago. */
+/**
+ * Permanently erases the messages (and their media) deleted, or ephemeral and expired, for more than 30 days: each
+ * device does it, once a day, so it doesn't depend on a moderator. Only the sender and the delegates may erase a
+ * file: their messages are left to them, and a week later the server erases what remains (server/cleanup.mjs).
+ */
 export async function purgeExpired() {
+  const day = `${state.cls.id}|${new Date().toISOString().slice(0, 10)}`;
+  try { if (localStorage.getItem('cc-purge') === day) return; localStorage.setItem('cc-purge', day); } catch { /* ignore */ }
   const cutoff = Timestamp.fromMillis(Date.now() - 30 * 864e5);
-  for (const ch of channelsFor().filter((c) => moderates(c))) {
+  for (const ch of channelsFor()) {
     const [deleted, expired] = await Promise.all(['deleted_at', 'expire_at'].map((field) =>
       getDocs(query(sub(state.cls.id, ch), where(field, '<', cutoff), limit(100))).catch(() => null)));
     for (const d of [...(deleted?.docs || []), ...(expired?.docs || [])]) {
       const row = { ...plain(d), channel: ch };
       const payload = await decryptRow(row);
-      if (payload?.file?.id) await deleteFileChunks(payload.file);
+      if (!payload) continue;   // unreadable here: it may have a file nobody could find any more
+      // A forwarded message points at the file of the original.
+      if (payload.file?.id && !payload.fwd) {
+        if (row.user_id !== state.me.id && !isDelegate()) continue;
+        await deleteFileChunks(payload.file);
+      }
       await deleteDoc(d.ref).catch(() => {});
     }
   }
@@ -716,7 +748,12 @@ async function decryptRow(row) {
   if (!key) { decrypted.set(row.id, null); return null; }
   try {
     // Written by another member: only known fields with the right types are kept.
-    const payload = cleanPayload(await decryptJSON(key, row.iv, row.ciphertext, aadFor(row)));
+    let payload = cleanPayload(await decryptJSON(key, row.iv, row.ciphertext, aadFor(row)));
+    // In the announcements channel, members who aren't staff may only post a timetable alert (kind: 'alert'): the
+    // rules can't see inside the ciphertext, so anything else hidden behind that flag is dropped here.
+    if ((row.channel || channel) === 'announcements' && row.kind === 'alert') {
+      payload = payload?.t === 'alert' ? { v: 1, t: 'alert', text: '', alert: payload.alert } : null;
+    }
     decrypted.set(row.id, payload);
     return payload;
   } catch {
@@ -727,6 +764,8 @@ async function decryptRow(row) {
 
 async function fillBubble(el, row) {
   const payload = await decryptRow(row);
+  // Now that the text is known: « Copier » joins the bar (and leaves it if the message can't be read).
+  refreshActions(el);
   const bubble = el.querySelector('.bubble');
   if (!payload) {
     el.classList.add('locked');
@@ -739,9 +778,9 @@ async function fillBubble(el, row) {
   if (payload.t === 'alert') {
     const a = payload.alert;
     parts.push(h(`div.alert-card.alert-${a.kind}`,
-      h('b', ALERTS[a.kind]), h('span', `${a.subject} · ${fmtDate(a.date)}`),
-      a.kind === 'room' && a.room ? h('span', `Nouvelle salle : ${a.room}`) : null,
-      a.note ? h('small', a.note) : null));
+      h('b', ALERTS[a.kind]), h('span', `${maskBad(a.subject)} · ${fmtDate(a.date)}`),
+      a.kind === 'room' && a.room ? h('span', `Nouvelle salle : ${maskBad(a.room)}`) : null,
+      a.note ? h('small', maskBad(a.note)) : null));
   } else if (payload.t === 'game') {
     parts.push(gameCard(payload.game));
   } else if (payload.t === 'quiz') {
@@ -749,20 +788,29 @@ async function fillBubble(el, row) {
   } else if (payload.t === 'poll') {
     parts.push(renderPoll(row, payload));
   } else if (payload.t === 'sticker') {
-    parts.push(h('img.sticker-img', { src: payload.img, alt: 'Sticker' }));
+    // 🤖 Pictures are checked again on arrival (a modified app could skip the sender's check).
+    const img = h('img.sticker-img', { src: payload.img, alt: 'Sticker' });
+    const box = h('div.mod-media', img);
+    if (row.user_id !== state.me.id) shieldMedia(box, img, { key: `sticker:${row.id}`, report: () => openReport(row) });
+    parts.push(box);
   } else if (payload.t === 'gif' && payload.gif) {
-    parts.push(h('div.media.gif', { style: ratio(payload.gif) },
-      h('img', { src: payload.gif.url, alt: payload.gif.title || 'GIF', loading: 'lazy' }), h('span.media-tag', 'GIF')));
+    // crossOrigin before src: GIPHY allows it, and the bot can only read a CORS-enabled picture.
+    const img = h('img', { crossOrigin: 'anonymous', src: payload.gif.url, alt: maskBad(payload.gif.title || 'GIF'), loading: 'lazy' });
+    const box = h('div.media.gif', { style: ratio(payload.gif) }, img, h('span.media-tag', 'GIF'));
+    if (row.user_id !== state.me.id) shieldMedia(box, img, { key: `gif:${payload.gif.url}`, report: () => openReport(row) });
+    parts.push(box);
   } else if (payload.t === 'audio' && payload.file) {
     parts.push(voicePlayer(payload.file, row.epoch));
   } else if ((payload.t === 'image' || payload.t === 'video') && payload.file) {
-    parts.push(mediaEl(payload, row.epoch));
+    parts.push(mediaEl(payload, row.epoch, row));
   }
   if (payload.text) {
     const text = h('div.text', linkify(maskBad(maskBanned(payload.text))));
     parts.push(text);
     // Formulas written as $…$ are drawn by KaTeX (text only, never HTML).
     if (payload.text.includes('$')) renderMath(text);
+    // 🤖 Masked words, a threat, a request for photos, someone in distress: help card and « Signaler » for the reader.
+    if (row.user_id !== state.me.id) { const chip = reportChip(payload.text, () => openReport(row)); if (chip) parts.push(chip); }
   }
   if (payload.fwd) parts.unshift(h('span.fwd-tag', `↪️ Transféré · message de ${memberName(payload.fwd.user_id)}`));
   bubble.classList.toggle('sticker-bubble', payload.t === 'sticker');
@@ -770,7 +818,7 @@ async function fillBubble(el, row) {
   // Quoted message (reply): tap to jump to the original.
   if (payload.reply?.id) {
     parts.unshift(h('button.reply-quote', { type: 'button', onclick: () => jumpTo(payload.reply.id) },
-      h('b', memberName(payload.reply.user_id)), h('span', String(payload.reply.text || '…').slice(0, 140))));
+      h('b', memberName(payload.reply.user_id)), h('span', maskBad(String(payload.reply.text || '…').slice(0, 140)))));
   }
   bubble.classList.toggle('has-media', payload.t !== 'text');
   bubble.replaceChildren(...parts);
@@ -861,8 +909,8 @@ const mediaObserver = new IntersectionObserver((entries) => {
   }
 }, { rootMargin: '300px' });
 
-export const mediaBox = (payload, epoch) => mediaEl(payload, epoch);
-function mediaEl({ t, file, blur }, epoch) {
+export const mediaBox = (payload, epoch, row) => mediaEl(payload, epoch, row);
+function mediaEl({ t, file, blur }, epoch, row = null) {
   const box = h(`div.media.loading${t === 'video' ? '.video' : ''}`, { style: ratio(file) },
     h('div.media-lock', icon('lock'), h('small', `${t === 'video' ? 'Vidéo' : 'Image'} chiffrée · ${fmtSize(file.size || 0)}`)));
   // Blurred by the sender (or by my display settings) until tapped.
@@ -889,6 +937,9 @@ function mediaEl({ t, file, blur }, epoch) {
       box.classList.remove('loading');
       box.replaceChildren(media);
       if (file.mime === 'image/gif') box.append(h('span.media-tag', 'GIF'));
+      // 🤖 Checked again on this device once decrypted and visible (verdict cached by file id). My own pictures were
+      // checked before they left: no second pass.
+      if (row?.user_id !== state.me.id) shieldMedia(box, media, { key: `file:${file.id}`, report: row ? () => openReport(row) : null });
     } catch (err) {
       console.warn(err);
       box.classList.remove('loading');
@@ -958,8 +1009,14 @@ function jumpTo(id) {
 }
 
 // ------------------------------------------------------------ sending
-/** Posts an encrypted message in a channel. `extra` = plain fields allowed by the rules (e.g. kind: 'alert'). */
-export async function postTo(ch, payload, extra = {}) {
+/**
+ * Posts an encrypted message in a channel. `extra` = plain fields allowed by the rules (e.g. kind: 'alert').
+ * 🤖 Every text of the payload goes through the moderation bot first (thread replies, polls, forwards, wheel,
+ * alerts, quiz…), unless the caller already asked it (`checked`). A quoted reply is masked, never blocked.
+ */
+export async function postTo(ch, payload, extra = {}, { checked = false } = {}) {
+  if (!checked) await mustPass(payload);
+  if (typeof payload.reply?.text === 'string') payload = { ...payload, reply: { ...payload.reply, text: maskBad(payload.reply.text) } };
   const key = currentKey();
   if (!key) throw new Error('Clé de la classe pas encore reçue. Attends qu\'un membre en ligne te la transmette.');
   const epoch = state.cls.key_epoch;
@@ -976,12 +1033,13 @@ export async function postTo(ch, payload, extra = {}) {
     if (err.code === 'permission-denied') throw new Error('Doucement ! Un message par seconde maximum.');
     throw err;
   }
-  emit('activity', payload.t === 'audio' ? 'voice' : 'messages');
+  // stats.js decides from the payload: a message, a voice message (≥ 2 s) or nothing (forwarded, sticker, GIF, alert, wheel…).
+  emit('activity', { type: 'messages', key: ref.id, payload });
   return ref.id;
 }
 /** Posts in the open channel (ephemeral if that mode is on). */
-const postPayload = (payload, extra = {}) => postTo(channel, payload,
-  compose.ephemeral ? { ...extra, expire_at: Timestamp.fromMillis(Date.now() + 24 * 3600e3) } : extra);
+const postPayload = (payload, extra = {}, opts = {}) => postTo(channel, payload,
+  compose.ephemeral ? { ...extra, expire_at: Timestamp.fromMillis(Date.now() + 24 * 3600e3) } : extra, opts);
 export const sendPayload = postPayload;
 export const sendFile = (file) => sendFileImpl(file);
 
@@ -991,10 +1049,11 @@ async function sendText() {
   if (isMuted()) return toast(`🔇 Tu es en sourdine jusqu'à ${fmtTime(state.me.muted_until)}`, 'error');
   const bad = bannedIn(text);
   if (bad) return toast(`Ce message contient un mot interdit par les délégués : « ${bad} »`, 'error');
-  if (badWord(text)) return toast('🤖 Message bloqué par la modération automatique : langage vulgaire ou inapproprié. Reformule ton message.', 'error', 6000);
-  if (compose.edit) return saveEdit(text);
-  const wait = slowSeconds() * 1000 - (Date.now() - lastSent);
+  const wait = compose.edit ? 0 : slowSeconds() * 1000 - (Date.now() - lastSent);
   if (wait > 0) return toast(`Mode lent : attends encore ${Math.ceil(wait / 1000)} s`, 'error');
+  // 🤖 Names the problem, nudges before vulgar words or personal data, help card when needed, pause after repeats.
+  if (!(await allowText(text, { repeat: !compose.edit }))) return;
+  if (compose.edit) return saveEdit(text);
   const prevSent = lastSent;
   lastSent = Date.now();
   const reply = replyTo;
@@ -1003,11 +1062,12 @@ async function sendText() {
   cancelReply();
   saveDraft();
   try {
-    await postPayload({ v: 1, t: 'text', text, ...(reply ? { reply } : {}) });
+    await postPayload({ v: 1, t: 'text', text, ...(reply ? { reply } : {}) }, {}, { checked: true });
+    rememberSent(text);
     launchRocket();
     play('send');
     textEgg(text);
-    if (text.startsWith('💬 Question du jour')) emit('activity', 'qotd');
+    if (text.startsWith('💬 Question du jour')) emit('activity', { type: 'qotd', text });
   } catch (err) {
     lastSent = prevSent;
     textarea.value = text;
@@ -1086,12 +1146,12 @@ async function sendFileImpl(original) {
   try {
     const file = kind === 'image' ? await compressImage(original) : original;
     if (file.size > MAX_FILE) throw new Error(`Fichier trop lourd (${fmtSize(file.size)}, 15 Mo max)`);
-    // 🤖 Photos are checked for nudity on this device before anything is sent.
-    if (kind === 'image') {
-      label.textContent = '🤖 Vérification de la photo…';
-      const verdict = await checkImage(original);
-      if (!verdict.ok) throw new Error(`🤖 Photo refusée par la modération automatique (${verdict.reason}).`);
-    }
+    // 🤖 Photos, every frame of a GIF and frames of a video are checked for nudity on this device before anything is
+    // sent. « Borderline » pictures go out blurred until tapped.
+    label.textContent = kind === 'video' ? '🤖 Vérification de la vidéo…' : '🤖 Vérification de la photo…';
+    // The bytes that will really be sent are the ones checked (and the compressed copy is quicker to read).
+    const verdict = await mediaOk(file);
+    if (!verdict) return;
     const dims = await mediaSize(file, kind);
     label.textContent = 'Chiffrement…';
     const desc = await uploadEncrypted(file, key, (p) => {
@@ -1099,7 +1159,8 @@ async function sendFileImpl(original) {
       bar.style.width = p * 100 + '%';
     });
     mediaCache.set(desc.id, URL.createObjectURL(file));
-    await postPayload({ v: 1, t: kind, file: { ...desc, name: original.name.slice(0, 120), ...dims }, ...(compose.blur ? { blur: true } : {}) });
+    // A file name is shown as alt text and in reports: its vulgar words are starred.
+    await postPayload({ v: 1, t: kind, file: { ...desc, name: maskBad(original.name.slice(0, 120)), ...dims }, ...(compose.blur || verdict.blur ? { blur: true } : {}) });
   } catch (err) {
     toastError(err);
   } finally {

@@ -1,9 +1,10 @@
 // Service worker: offline mode (app shell cache) and push notifications (sent by the "pushOnMessage" Cloud Function).
-// VERSION and PRECACHE are filled in by scripts/cache-bust.mjs at deploy time.
+// VERSION, PRECACHE and INTEGRITY are filled in by scripts/cache-bust.mjs at deploy time.
 const VERSION = 'dev';
 const PRECACHE = [];
+const INTEGRITY = {};   // expected hash of the library files (import map of index.html): a modified file is never kept
 const SHELL = `cc-shell-${VERSION}`;
-const CDN = 'cc-cdn-v1';
+const CDN = 'cc-cdn-v2';   // v1 kept files without checking them: erased below
 const CDN_HOSTS = ['www.gstatic.com', 'cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', (event) => {
@@ -12,7 +13,7 @@ self.addEventListener('install', (event) => {
     const cdn = await caches.open(CDN);
     // One failing file must not prevent the others from being cached.
     await Promise.all(PRECACHE.map((url) => (url.startsWith('https://')
-      ? cdn.match(url).then((hit) => hit || cdn.add(new Request(url, { mode: 'cors' })))
+      ? cdn.match(url).then((hit) => hit || cdn.add(new Request(url, { mode: 'cors', ...(INTEGRITY[url] ? { integrity: INTEGRITY[url] } : {}) })))
       : shell.add(url)).catch(() => {})));
     await self.skipWaiting();
   })());
@@ -20,7 +21,9 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key.startsWith('cc-shell-') && key !== SHELL) await caches.delete(key);
+    for (const key of await caches.keys()) {
+      if ((key.startsWith('cc-shell-') && key !== SHELL) || (key.startsWith('cc-cdn-') && key !== CDN)) await caches.delete(key);
+    }
     await self.clients.claim();
   })());
 });
@@ -68,6 +71,12 @@ self.addEventListener('fetch', (event) => {
 
 async function receiveShare(req) {
   const home = new URL('./?shared=1', self.registration.scope).href;
+  // A real share comes from the system share sheet (no initiating site). A form posted by another website is
+  // ignored: it could otherwise slip its own files and text into the « Partager » window.
+  const site = req.headers.get('Sec-Fetch-Site');
+  let foreign = site === 'cross-site' || site === 'same-site';
+  try { if (req.referrer && new URL(req.referrer).origin !== self.location.origin) foreign = true; } catch { foreign = true; }
+  if (foreign) return Response.redirect(new URL('./', self.registration.scope).href, 303);
   try {
     const form = await req.formData();
     const files = form.getAll('files').filter((f) => f && typeof f === 'object' && f.size > 0 && f.size <= 50 * 1024 * 1024).slice(0, 10);
@@ -76,7 +85,7 @@ async function receiveShare(req) {
     const cache = await caches.open('cc-share');
     const meta = files.map((f, i) => ({ name: String(f.name || 'fichier').slice(0, 120), type: String(f.type || ''), key: `share/file-${i}` }));
     await Promise.all(files.map((f, i) => cache.put(meta[i].key, new Response(f))));
-    await cache.put('share/meta', new Response(JSON.stringify({ text, files: meta }), { headers: { 'content-type': 'application/json' } }));
+    await cache.put('share/meta', new Response(JSON.stringify({ text, files: meta, at: Date.now() }), { headers: { 'content-type': 'application/json' } }));
   } catch { /* nothing kept: the app simply opens */ }
   return Response.redirect(home, 303);
 }
@@ -111,6 +120,11 @@ async function preview(d) {
       : d.channel === 'messages' ? `msg|${d.cid}|${d.epoch}|${d.user_id}` : `msg|${d.cid}|${d.channel}|${d.epoch}|${d.user_id}`;
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(d.iv), additionalData: new TextEncoder().encode(aad) }, key, fromB64(d.ciphertext));
     const p = JSON.parse(new TextDecoder().decode(plain));
+    // Announcements: a member who isn't staff may only send a timetable alert (same check as js/chat.js).
+    if (d.channel === 'announcements' && d.msg_kind === 'alert') {
+      if (p.t !== 'alert' || !p.alert) return null;
+      delete p.text;
+    }
     if (typeof p.text === 'string' && p.text) return p.text.length > 180 ? p.text.slice(0, 177) + '…' : p.text;
     if (p.t === 'poll' && p.poll) return `📊 ${String(p.poll.q || 'Sondage').slice(0, 120)}`;
     if (p.t === 'sticker') return '🏷️ Sticker';

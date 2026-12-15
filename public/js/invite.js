@@ -60,7 +60,8 @@ export async function showInvite(code, className, role) {
   modal({ title: role === 'teacher' ? 'Invitation professeurs' : `Invitation — ${className}`, body });
 
   try {
-    const { default: qrcode } = await import('https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/+esm');
+    // Address, exact version and integrity hash: import map of index.html.
+    const { default: qrcode } = await import('qrcode-generator');
     const qr = qrcode(0, 'M');
     qr.addData(url);
     qr.make();

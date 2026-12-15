@@ -1,14 +1,20 @@
 import { doc, collection, getDoc, getDocs, query, where, updateDoc, writeBatch, deleteDoc, deleteField } from 'firebase/firestore';
 import { reauthenticateWithCredential, EmailAuthProvider, deleteUser } from 'firebase/auth';
 import { auth, db, sub, classRef, userRef, saltEmail, isSynthetic } from './fb.js';
-import { state, on, emit, isDelegate, isTeacher, MAX_DELEGATES } from './state.js';
+import { state, on, emit, isDelegate, isTeacher, MAX_DELEGATES, wipeLocalDrafts } from './state.js';
+import { stopPush } from './notify.js';
+import { forgetPasskey } from './passkey.js';
+import { stopDevice } from './security.js';
 import { fingerprint, deriveAuthKey, clearKeys } from './crypto.js';
-import { sharesFor, shareRefFor, rotateKey } from './keyring.js';
+import { sharesFor, shareRefFor, writeShares, SHARES_PER_BATCH, rotateKey } from './keyring.js';
+import { keyChanged, changedKeys, trustKey, vouchDoc, vouchRef, confirmKey } from './pins.js';
 import { reportsCard, openReportsCount } from './moderation.js';
 import { showInvite, shareInvite } from './invite.js';
 import { adminCards, muteButton, actingButton, log } from './admin.js';
 import { realName, sortName, showProfile, openProfileEditor, openRealNameEditor, eraseProfileOps, statusOf, isBirthday } from './profiles.js';
 import { $, $$, h, icon, avatar, modal, toast, toastError, confirmDialog, enableTilt, busy } from './ui.js';
+import { mustPass } from './guard.js';
+import { erasePetOps } from './pets.js';
 
 export function initMembers() {
   $$('[data-action="leave"]').forEach((b) => b.addEventListener('click', leave));
@@ -18,6 +24,8 @@ export function initMembers() {
   on('profiles', () => { renderMembers(); renderAdmin(); });
   $$('[data-action="edit-profile"]').forEach((b) => b.addEventListener('click', openProfileEditor));
   on('presence', renderMembers);
+  on('pins', () => { renderMembers(); renderAdmin(); });
+  on('check-key', (id) => { const m = state.members.get(id); if (m) showFingerprint(m); });
   on('keys', renderAdmin);
   on('reports', () => { renderAdmin(); renderMembers(); });
 }
@@ -36,16 +44,34 @@ export async function leave() {
     : 'Tu perdras l\'accès aux messages et devras être revalidé pour revenir.';
   if (!(await confirmDialog(state.me.status === 'pending' ? 'Annuler la demande ?' : 'Quitter la classe ?', txt, { label: 'Confirmer' }))) return;
   try {
-    const batch = writeBatch(db);
-    if (state.me.status === 'active') {
-      const mine = await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', state.me.id)));
-      mine.docs.forEach((d) => batch.delete(d.ref));
-      eraseProfileOps(batch, state.cls.id, state.me.id);
-    }
-    batch.update(userRef(state.me.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null });
-    await batch.commit();
+    await commitLeave();
     emit('reroute');
   } catch (err) { toastError(err); }
+}
+
+/** One batch: my shares, profile, real name, XP and my entries in the class companion go, then users/{me} leaves. */
+async function leaveBatch(withPet) {
+  const batch = writeBatch(db);
+  let pet = false;
+  if (state.me.status === 'active') {
+    const mine = await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', state.me.id)));
+    mine.docs.forEach((d) => batch.delete(d.ref));
+    batch.delete(sub(state.cls.id, 'quota', state.me.id));
+    batch.delete(sub(state.cls.id, 'vouches', state.me.id));
+    eraseProfileOps(batch, state.cls.id, state.me.id);
+    if (withPet) pet = erasePetOps(batch, state.cls.id, state.me.id);
+  }
+  batch.update(userRef(state.me.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null, invite_code: null });
+  return { batch, pet };
+}
+/** Leaving must always work: if the companion's part is refused (a stale copy of the document…), without it. */
+async function commitLeave() {
+  const { batch, pet } = await leaveBatch(true);
+  try { await batch.commit(); } catch (err) {
+    if (!pet || err?.code !== 'permission-denied') throw err;
+    await (await leaveBatch(false)).batch.commit();
+  }
+  wipeLocalDrafts();
 }
 
 /**
@@ -71,7 +97,7 @@ function exportMyData() {
       avatar: p.gif ? { type: 'GIF', lien: p.gif } : p.photo ? { type: 'image', image: p.photo } : 'initiales',
       vrai_nom: realName(me.id) || '',
     },
-    note: 'Tes messages, résultats du conseil de classe et messages privés restent consultables dans l\'appli. Pour tout effacer : Équipage → Supprimer mon compte.',
+    note: 'Tes messages, résultats du conseil de classe et messages privés restent consultables dans l\'appli. Pour tout effacer : Classe → Membres → Supprimer mon compte.',
   };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   const a = h('a', { href: url, download: `class-connect-mes-donnees-${me.username}.json` });
@@ -92,7 +118,7 @@ function deleteAccount() {
   modal({
     title: 'Supprimer mon compte',
     body: h('div.slot-form',
-      h('p', 'Cette action est définitive : ton profil, tes clés et ton pseudo seront effacés. Tes anciens messages resteront chiffrés et s\'afficheront comme « Ancien membre ».'),
+      h('p', 'Cette action est définitive : ton profil, tes clés et ton pseudo sont effacés tout de suite ; tes résultats du conseil de classe et tes conversations privées avec d\'autres élèves le sont dans les jours qui suivent (pour les deux). Tes anciens messages dans la classe et aux délégués resteront chiffrés et s\'afficheront comme « Ancien membre ».'),
       h('label.field', h('span', 'Confirme avec ton mot de passe'), pw)),
     actions: [
       { label: 'Annuler' },
@@ -103,17 +129,14 @@ function deleteAccount() {
         await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, key)).catch(() => {
           throw new Error('Mot de passe incorrect');
         });
-        if (state.me.class_id) {
-          const batch = writeBatch(db);
-          if (state.me.status === 'active') {
-            const mine = await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', state.me.id)));
-            mine.docs.forEach((d) => batch.delete(d.ref));
-            eraseProfileOps(batch, state.cls.id, state.me.id);
-          }
-          batch.update(userRef(state.me.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null });
-          await batch.commit();
-        }
+        if (state.me.class_id) await commitLeave();
+        stopDevice();   // its entry is erased below: not a remote logout
+        // This device's notification token goes first (nobody could delete it once the account is gone).
+        await stopPush();
         const batch = writeBatch(db);
+        batch.delete(doc(db, 'theme_votes', state.me.id));
+        batch.delete(doc(db, 'join_codes', state.me.id));
+        batch.delete(doc(db, 'feedback_rate', state.me.id));
         batch.delete(doc(db, 'private', state.me.id));
         batch.delete(doc(db, 'private_data', state.me.id));
         (await getDocs(query(collection(db, 'devices'), where('uid', '==', state.me.id)))).docs.forEach((d) => batch.delete(d.ref));
@@ -123,6 +146,8 @@ function deleteAccount() {
         await deleteDoc(doc(db, 'emails', user.email)).catch(() => {});
         await deleteUser(user);
         await clearKeys();
+        forgetPasskey();
+        wipeLocalDrafts();
         location.reload();
       } },
     ],
@@ -155,8 +180,9 @@ function renderMembers() {
   const staffView = isDelegate() || isTeacher();
   // Teachers handle reports from the shared channel and the staff room from here.
   const teacherBox = $('#panel-members .teacher-reports');
-  teacherBox.replaceChildren(...(isTeacher() ? [reportsCard()] : []));
-  $('[data-badge="members"]').textContent = isTeacher() && openReportsCount() ? openReportsCount() : '';
+  const changed = changedKeys();
+  teacherBox.replaceChildren(...(changed.length ? [changedCard(changed)] : []), ...(isTeacher() ? [reportsCard()] : []));
+  $('[data-badge="members"]').textContent = (isTeacher() ? openReportsCount() : 0) + changed.length || '';
   grid.replaceChildren(...list.map((m) => {
     const bio = state.profiles.get(m.id)?.bio;
     const rn = (staffView || m.id === state.me.id) ? realName(m.id) : '';
@@ -181,6 +207,24 @@ function renderMembers() {
   $('[data-online-stack]').replaceChildren(...onlineMembers.slice(0, 6).map((m) => avatar(m, 28)));
 }
 
+/** Members whose key is no longer the one this device knew: nothing is encrypted for them until someone checks. */
+const warned = new Set();
+function changedCard(list) {
+  for (const m of list) {
+    const id = `${m.id}|${m.public_key}`;
+    if (warned.has(id)) continue;
+    warned.add(id);
+    // A vouch from a delegate usually arrives in the same second: only what is left after that is worth a message.
+    setTimeout(() => { const now = state.members.get(m.id); if (now && keyChanged(now)) toast(`🔐 Le numéro de sécurité de ${m.display_name} a changé : vérifie-le dans « Classe → Membres ».`, 'info', 9000); }, 6000);
+  }
+  return h('div.admin-card.card',
+    h('h3', icon('lock'), ' Numéro de sécurité changé'),
+    h('p.muted', 'Cela arrive après un mot de passe oublié, mais aussi quand quelqu\'un a pris le contrôle du compte. Compare le numéro en vrai avec la personne : en attendant, les clés de la classe ne lui sont pas données.'),
+    h('div.pending-list', list.map((m) => h('div.pending-item', avatar(m, 40),
+      h('div.pi-info', h('b', m.display_name), roleBadge(m)),
+      h('button.btn.btn-sm.btn-primary', { type: 'button', onclick: () => showFingerprint(m) }, 'Comparer')))));
+}
+
 async function showFingerprint(m) {
   const [theirs, mine] = await Promise.all([fingerprint(m.public_key), fingerprint(state.me.public_key)]);
   modal({
@@ -188,7 +232,15 @@ async function showFingerprint(m) {
     body: h('div.fingerprint',
       h('p.muted', 'Compare ce numéro avec celui affiché sur l\'appareil de ton camarade. S\'il est identique, personne (pas même le serveur) ne peut lire vos échanges.'),
       h('div.fp-code', { style: { '--c': m.color } }, theirs),
+      keyChanged(m) ? h('p.report-notice', `⚠️ Ce numéro a changé depuis la dernière fois. Ne confirme que si tu as vu ${m.display_name} en vrai (ou en appel vidéo hors de l'appli) et que vos deux écrans affichent la même chose.`) : null,
       m.id !== state.me.id ? [h('p.muted.small', 'Ton empreinte :'), h('div.fp-code.small', mine)] : null),
+    actions: keyChanged(m) && m.status === 'active' ? [{ label: 'Plus tard' }, { label: 'C\'est bien le même numéro', variant: 'btn-primary', onClick: async () => {
+      // Read again: the key could have changed once more since the window was opened.
+      const now = state.members.get(m.id);
+      if (!now || now.public_key !== m.public_key) throw new Error('Le numéro vient encore de changer : recommence.');
+      await confirmKey(now);
+      toast(`Numéro de ${m.display_name} vérifié ✅`, 'success');
+    } }] : [],
   });
 }
 
@@ -207,9 +259,20 @@ const secret = { cid: null, code: null };
 function teacherCode() {
   if (secret.cid !== state.cls.id) {
     const cid = state.cls.id;
-    Object.assign(secret, { cid, code: state.cls.teacher_code || null });
-    getDoc(sub(cid, 'secrets', 'codes')).then((s) => {
+    const legacy = state.cls.teacher_code || null;
+    Object.assign(secret, { cid, code: legacy });
+    getDoc(sub(cid, 'secrets', 'codes')).then(async (s) => {
       if (s.exists() && secret.cid === cid) { secret.code = s.get('teacher_code'); renderAdmin(); }
+      // Older classes still have the teachers' code on the class document, readable by every member: moved out.
+      if (legacy && isDelegate()) {
+        const batch = writeBatch(db);
+        if (!s.exists()) batch.set(sub(cid, 'secrets', 'codes'), { teacher_code: legacy });
+        batch.update(classRef(cid), { teacher_code: deleteField() });
+        await batch.commit().catch(() => updateDoc(classRef(cid), { teacher_code: deleteField() }).then(() => {
+          if (!s.exists() && secret.cid === cid) { secret.code = null; renderAdmin(); }   // its invite was gone: regenerate one
+        }));
+        delete state.cls.teacher_code;
+      }
     }).catch(() => {});
   }
   return secret.code;
@@ -278,7 +341,7 @@ function renderAdmin() {
   const count = (role) => all.filter((m) => m.role === role).length;
   const principals = all.filter((m) => m.role === 'teacher' && m.principal).length;
   const crew = h('div.admin-card.card.span-2',
-    h('h3', icon('star'), ' Rôles et équipage'),
+    h('h3', icon('star'), ' Rôles et membres'),
     h('div.role-summary',
       h('span', h('b', `${count('delegate')}/${MAX_DELEGATES}`), ' délégués'),
       h('span', h('b', count('deputy')), ' suppléant(s)'),
@@ -306,10 +369,10 @@ function renderAdmin() {
       h('button.btn.btn-sm.btn-danger', { onclick: () => removeMember(m, true) }, 'Exclure'))))
       : h('p.muted', 'Personne d\'autre pour l\'instant.'));
 
-  const nameInput = h('input', { value: state.cls.name, maxLength: 60, minLength: 2, required: true, 'aria-label': 'Nom de la classe' });
+  const nameInput = h('input', { value: state.cls.name_raw ?? state.cls.name, maxLength: 60, minLength: 2, required: true, 'aria-label': 'Nom de la classe' });
   const settings = h('form.admin-card.card.tilt', { onsubmit: async (e) => {
     e.preventDefault();
-    try { await updateDoc(classRef(state.cls.id), { name: nameInput.value.trim() }); toast('Nom mis à jour', 'success'); }
+    try { await mustPass(nameInput.value.trim()); await updateDoc(classRef(state.cls.id), { name: nameInput.value.trim() }); toast('Nom mis à jour', 'success'); }
     catch (err) { toastError(err); }
   } },
   h('h3', icon('edit'), ' Classe'),
@@ -322,7 +385,7 @@ function renderAdmin() {
     h('button.btn.btn-ghost.btn-sm', { onclick: async (e) => {
       if (!(await confirmDialog('Renouveler la clé ?', 'Une nouvelle clé sera générée et transmise à tous les membres actifs.', { danger: false }))) return;
       busy(e.currentTarget, true);
-      try { await rotateKey(); toast('Nouvelle clé distribuée 🔐', 'success'); } catch (err) { toastError(err); }
+      try { const left = await rotateKey(); toast(`Nouvelle clé distribuée 🔐${leftOut(left)}`, 'success', left.length ? 9000 : undefined); } catch (err) { toastError(err); }
       finally { busy(e.currentTarget, false); }
     } }, 'Renouveler la clé'));
 
@@ -330,14 +393,33 @@ function renderAdmin() {
   enableTilt(root);
 }
 
-async function approve(m, btn) {
+/** Members whose own key changed and wasn't checked: they get the class key once it is. */
+const leftOut = (list) => (list.length ? ` (sauf ${list.map((m) => m.display_name).join(', ')} : numéro de sécurité à vérifier dans « Classe → Membres »)` : '');
+
+export async function approve(m, btn) {
+  // Someone this device already knew comes back with another key: a forgotten password… or a stolen mailbox.
+  if (keyChanged(m) || ['delegate', 'deputy'].includes(m.role)) {
+    const number = await fingerprint(m.public_key);
+    if (!(await confirmDialog(`${m.display_name} a de nouvelles clés`,
+      `Son mot de passe a été réinitialisé. Vérifie en vrai que c'est bien ${m.display_name} : son écran « En attente de validation » doit afficher ce numéro : ${number}`, { label: 'C\'est bien lui ou elle' }))) return;
+  }
   busy(btn, true);
   try {
+    // Keys handed out for an older key of that account would block the new ones.
+    const old = await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', m.id)));
+    await Promise.all(old.docs.map((d) => deleteDoc(d.ref)));
     const batch = writeBatch(db);
-    batch.update(userRef(m.id), { status: 'active' });
-    for (const s of await sharesFor(m.id, m.public_key)) batch.set(shareRefFor(s.epoch, m.id), s);
+    // The invite code they joined with is dropped at the same time (a teacher's code must not stay readable).
+    batch.update(userRef(m.id), { status: 'active', invite_code: deleteField() });
+    const shares = await sharesFor(m.id, m.public_key);
+    shares.slice(0, SHARES_PER_BATCH).forEach((s) => batch.set(shareRefFor(s.epoch, m.id), s));
+    // Tells the other devices that this key was approved (otherwise they would refuse a key that changed).
+    const vouch = await vouchDoc(m).catch(() => null);
+    if (vouch) batch.set(vouchRef(m.id), vouch);
     await batch.commit();
-    toast(`${m.display_name} a rejoint l'équipage 🚀`, 'success');
+    trustKey(m);
+    await writeShares(shares.slice(SHARES_PER_BATCH));   // older keys, when the class changed keys many times
+    toast(`${m.display_name} a rejoint la classe 🎉`, 'success');
   } catch (err) { toastError(err); busy(btn, false); }
 }
 
@@ -351,14 +433,15 @@ async function removeMember(m, wasActive) {
     if (wasActive) {
       const theirs = await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', m.id)));
       theirs.docs.forEach((d) => batch.delete(d.ref));
+      batch.delete(vouchRef(m.id));
       eraseProfileOps(batch, state.cls.id, m.id);
     }
     batch.update(userRef(m.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null });
     await batch.commit();
     if (wasActive) {
       log('kick', m.id);
-      await rotateKey();
-      toast(`${m.display_name} a été exclu, clé renouvelée 🔐`, 'success');
+      const left = await rotateKey();
+      toast(`${m.display_name} a été exclu, clé renouvelée 🔐${leftOut(left)}`, 'success');
     }
   } catch (err) { toastError(err); }
 }

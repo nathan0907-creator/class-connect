@@ -1,10 +1,13 @@
 // 📚 Cahier de devoirs de la classe: anyone adds a homework, a test or something to read, for a date; everyone sees
 // it (encrypted with the class key, like the timetable alerts) and ticks it off on their own device. The date proposed
 // is the next lesson of that subject, read from the timetable. Old entries are cleaned up by the delegates' devices.
-import { onSnapshot, addDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
+import { onSnapshot, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
 import { sub, plain } from './fb.js';
 import { state, on, emit, isDelegate, isDeputy, isTeacher, memberName } from './state.js';
 import { seal, unseal, txt } from './vault.js';
+import { createCounted } from './quota.js';
+import { maskBad } from './modbot.js';
+import { mustPass } from './guard.js';
 import { allSlots, slotsOn, ymd } from './timetable.js';
 import { $, h, toast, toastError, modal, confirmDialog, linkify } from './ui.js';
 import { notify } from './notify.js';
@@ -98,7 +101,7 @@ async function decryptAll() {
   for (const r of raw) {
     const data = await unseal('homework', r);
     out.push({
-      ...r, readable: !!data, subject: txt(data?.subject, 40), text: txt(data?.text, 1000),
+      ...r, readable: !!data, subject: maskBad(txt(data?.subject, 40)), text: maskBad(txt(data?.text, 1000)),
       kind: KINDS[data?.kind] ? data.kind : 'devoir',
     });
   }
@@ -202,8 +205,9 @@ export function openForm(preset = {}) {
         if (!s) throw new Error('Choisis la matière');
         if (!text.value.trim()) throw new Error('Écris ce qu\'il y a à faire');
         if (!due.value || due.value < today()) throw new Error('Choisis une date à venir');
+        await mustPass([s, text.value.trim()]);
         const sealed = await seal('homework', { subject: s, kind: kind.value, text: text.value.trim() });
-        await addDoc(col(), { due: due.value, ...sealed, by: state.me.id, created_at: serverTimestamp() });
+        await createCounted(doc(col()), { due: due.value, ...sealed, by: state.me.id, created_at: serverTimestamp() });
         toast('Devoir ajouté pour toute la classe 📚', 'success');
       },
     }],

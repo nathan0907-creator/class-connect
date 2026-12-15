@@ -11,6 +11,7 @@ import { renderMarkdown } from './md.js';
 import { makeFlashcards, study as studyDeck, openDecks, makeMindMap, renderMindMap, explainPhoto, openPlanning, openStudyRoom, openWhiteboard, openGrades, speak } from './revise.js';
 import { startLiveQuiz } from './games.js';
 import { $, $$, h, icon, modal, toast, toastError, confirmDialog, fmtSize, fmtDay, busy } from './ui.js';
+import { mustPass, mustPassMedia } from './guard.js';
 
 const KINDS = { cours: 'Cours', methode: 'Méthodes du cahier', exercices: 'Exercices corrigés', annales: 'Annales / sujets d\'examen', autre: 'Autre' };
 const SUBJECTS = ['Mathématiques', 'Français', 'Histoire-Géographie', 'Physique-Chimie', 'SVT', 'Anglais', 'Espagnol', 'Allemand',
@@ -244,6 +245,13 @@ function openUpload() {
         if (bad) throw new Error(`Format non pris en charge : ${bad.name}. Convertis-le en PDF.`);
         const key = currentKey();
         if (!key) throw new Error('Clé de la classe pas encore reçue');
+        // 🤖 Title, subject, text and every photo are checked on this device before anything is uploaded.
+        await mustPass([title.value.trim(), subject.value.trim(), text.value.trim()]);
+        for (const f of chosen) {
+          if (!f.type.startsWith('image/')) continue;
+          progress.textContent = `🤖 Vérification de ${f.name}…`;
+          await mustPassMedia(f);
+        }
         const prepared = [];
         for (const f of chosen) prepared.push(f.type.startsWith('image/') ? await compressImage(f, 2400) : f);
         const total = prepared.reduce((s, f) => s + f.size, 0) + text.value.length;
@@ -408,6 +416,7 @@ function showQuiz(out, quiz) {
   const questions = (quiz.questions || []).filter((q) => q.choices?.length >= 2);
   let answered = 0;
   let score = 0;
+  const shownAt = performance.now();   // XP needs at least 3 s per question (stats.js, anti-glitch E15)
   const scoreEl = h('div.quiz-score', `0 / ${questions.length}`);
   const cards = questions.map((q, i) => {
     const feedback = h('div.quiz-feedback');
@@ -422,7 +431,8 @@ function showQuiz(out, quiz) {
       feedback.replaceChildren(h('b', good ? '✔ Bonne réponse !' : '✘ Raté.'), ' ', renderMarkdown(q.explanation), q.source ? h('small.quiz-source', `Source : ${q.source}`) : '');
       scoreEl.textContent = `${score} / ${questions.length}`;
       if (answered === questions.length) {
-        emit('activity', 'quizzes');
+        // XP only with a score of 50 % or more, 5 quiz a day (stats.js).
+        emit('activity', { type: 'quizzes', score, total: questions.length, ms: performance.now() - shownAt });
         scoreEl.classList.add('final');
         toast(`Quiz terminé : ${score}/${questions.length} ${score / questions.length >= 0.8 ? '🚀' : score / questions.length >= 0.5 ? '👍' : '📚'}`, 'success');
       }

@@ -16,7 +16,13 @@ service cloud.firestore {
     function userPath(id) { return /databases/$(database)/documents/users/$(id); }
     function classPath(cid) { return /databases/$(database)/documents/classes/$(cid); }
     function me() { return get(userPath(uid())).data; }
-    function isActiveMember(cid) { return signedIn() && exists(userPath(uid())) && me().class_id == cid && me().status == 'active'; }
+    // Without the session check: only for the two rules already close to the limit of 1000 expressions (XP, companion).
+    function inClass(cid) { return signedIn() && exists(userPath(uid())) && me().class_id == cid && me().status == 'active'; }
+    function isActiveMember(cid) { return inClass(cid) && sessionOk(me()); }
+    // « Fermer mes autres sessions » (Sécurité): sessions opened before that moment are refused here, whatever the
+    // browser holding them does. Accounts that never used it don't have the field.
+    function sessionOk(u) { return !('sessions_after' in u) || request.auth.token.auth_time >= u.sessions_after; }
+    function freshSession() { return !exists(userPath(uid())) || sessionOk(me()); }
     // A deputy may stand in for the delegate for a limited time ("passation"), with the same powers.
     function isDelegate(cid) {
       return isActiveMember(cid) && (me().role == 'delegate'
@@ -37,7 +43,7 @@ service cloud.firestore {
         || (ch == 'staff_messages' && isTeacher(cid))
         || (ch in ['mixed_messages', 'announcements'] && isActiveMember(cid));
     }
-    function isStaff(cid) { return isDelegate(cid) || isDeputy(cid) || isTeacher(cid); }
+    function isStaff(cid) { return isActiveMember(cid) && me().role in ['delegate', 'deputy', 'teacher']; }
     // Writing: in the announcements channel, other members may only post a timetable alert ("prof absent"…).
     function canPost(cid, ch, d) {
       return canChannel(cid, ch) && (ch != 'announcements' || isStaff(cid) || d.get('kind', '') == 'alert');
@@ -80,17 +86,26 @@ service cloud.firestore {
                 && request.resource.data.email == name + '@pseudo.class-connect.invalid'
                 && request.auth.token.email == request.resource.data.email));
       allow update: if false;
-      allow delete: if signedIn() && resource.data.uid == uid();   // account deletion (RGPD)
+      // account deletion (RGPD); a closed session can't use it to lock a pseudo account out
+      allow delete: if signedIn() && resource.data.uid == uid() && freshSession();
     }
 
-    // ---------------------------------------------------------------- e-mails (to know if an address already has an account)
+    // ---------------------------------------------------------------- e-mails (old index, closed)
+    // It told anyone whether an address had an account. The app doesn't use it any more (the login screen asks for the
+    // password first): nobody reads or writes it, and each owner erases their own entry at the next login.
     match /emails/{email} {
-      allow get: if true;
-      allow list: if false;             // no enumeration
-      allow create: if signedIn() && email == request.auth.token.email
-        && request.resource.data.keys().hasOnly(['uid']) && request.resource.data.uid == uid();
-      allow update: if false;
-      allow delete: if signedIn() && resource.data.uid == uid();
+      allow read, create, update: if false;
+      allow delete: if signedIn() && (email == request.auth.token.email || resource.data.get('uid', '') == uid());
+    }
+
+    // ---------------------------------------------------------------- invite code used to join a class
+    // Written in the same batch as the join request and checked there (joinInvite), then erased. Never readable: a
+    // teacher's code would otherwise leak to the class.
+    match /join_codes/{userId} {
+      allow read: if false;
+      allow create, update: if signedIn() && userId == uid()
+        && request.resource.data.keys().hasOnly(['code']) && str(request.resource.data.code, 9, 9);
+      allow delete: if signedIn() && userId == uid();
     }
 
     // ---------------------------------------------------------------- push notification tokens (one per device)
@@ -103,7 +118,7 @@ service cloud.firestore {
         && request.resource.data.uid == uid()
         && str(request.resource.data.token, 20, 4096)
         && request.resource.data.updated_at == request.time
-        && validQuiet(request.resource.data.get('quiet', null))
+        && validQuiet(request.resource.data.get('quiet', null)) && freshSession()
         && request.resource.data.get('digest', false) is bool
         && str(request.resource.data.get('tz', 'UTC'), 1, 60);
       allow delete: if signedIn() && resource.data.uid == uid();
@@ -124,6 +139,7 @@ service cloud.firestore {
     // One message per minute and per person.
     match /feedback_rate/{userId} {
       allow read: if false;
+      allow delete: if signedIn() && userId == uid();   // account deletion (RGPD)
       allow create, update: if signedIn() && userId == uid() && request.resource.data.keys().hasOnly(['last'])
         && request.resource.data.last == request.time
         && (resource == null || request.time > resource.data.last + duration.value(60, 's'));
@@ -151,60 +167,85 @@ service cloud.firestore {
     match /devices/{id} {
       allow get: if signedIn() && id.matches('^' + uid() + '_[A-Za-z0-9_-]{16,40}$');
       allow list: if signedIn() && resource.data.uid == uid();
-      allow create: if signedIn() && id.matches('^' + uid() + '_[A-Za-z0-9_-]{16,40}$')
+      // (freshSession: a session closed by its owner can't log the owner's devices out in return.)
+      allow create: if signedIn() && freshSession() && id.matches('^' + uid() + '_[A-Za-z0-9_-]{16,40}$')
         && request.resource.data.keys().hasOnly(['uid', 'name', 'created_at', 'last_seen', 'revoked'])
         && request.resource.data.uid == uid() && str(request.resource.data.name, 1, 60)
         && request.resource.data.created_at == request.time && request.resource.data.last_seen == request.time
         && request.resource.data.revoked == false;
       // Keep-alive of a device that is still allowed, or logout of one of mine (never "un-logout").
-      allow update: if signedIn() && resource.data.uid == uid() && (
+      allow update: if signedIn() && resource.data.uid == uid() && freshSession() && (
         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['last_seen', 'name'])
           && resource.data.revoked == false && request.resource.data.last_seen == request.time
           && str(request.resource.data.name, 1, 60))
         || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked']) && request.resource.data.revoked == true));
-      allow delete: if signedIn() && resource.data.uid == uid();
+      allow delete: if signedIn() && resource.data.uid == uid() && freshSession();
     }
 
     // ---------------------------------------------------------------- personal data (grade book), encrypted with my own key
     match /private_data/{userId} {
-      allow read, delete: if signedIn() && userId == uid();
-      allow create, update: if signedIn() && userId == uid()
+      allow read, delete: if signedIn() && userId == uid() && freshSession();
+      allow create, update: if signedIn() && userId == uid() && freshSession()
         && request.resource.data.keys().hasOnly(['iv', 'ciphertext', 'updated_at'])
         && str(request.resource.data.iv, 10, 32) && str(request.resource.data.ciphertext, 10, 300000)
         && request.resource.data.updated_at == request.time;
     }
 
     // ---------------------------------------------------------------- private keys (encrypted with the password)
+    // `prev`: only while the password is being changed, the same key still encrypted with the current password (if the
+    // change stops half-way, whichever password ends up valid opens the keys). Erased as soon as it is done.
     match /private/{userId} {
-      allow read: if signedIn() && userId == uid();
-      allow create, update: if signedIn() && userId == uid()
-        && request.resource.data.keys().hasOnly(['enc_salt', 'enc_private_key', 'priv_iv'])
-        && str(request.resource.data.enc_private_key, 10, 1000);
-      allow delete: if signedIn() && userId == uid();
+      function prevOk(d) {
+        return !('prev' in d) || (d.prev is map && d.prev.keys().hasOnly(['enc_salt', 'enc_private_key', 'priv_iv', 'kdf_iter'])
+          && str(d.prev.enc_private_key, 10, 1000) && d.prev.get('kdf_iter', 310000) is int && d.prev.get('kdf_iter', 310000) >= 310000);
+      }
+      allow read: if signedIn() && userId == uid() && freshSession();
+      allow create, update: if signedIn() && userId == uid() && freshSession()
+        && request.resource.data.keys().hasOnly(['enc_salt', 'enc_private_key', 'priv_iv', 'kdf_iter', 'prev'])
+        && prevOk(request.resource.data)
+        && str(request.resource.data.enc_private_key, 10, 1000)
+        // PBKDF2 cost used for this key (missing = 310 000, older keys); never lowered below that
+        && request.resource.data.get('kdf_iter', 310000) is int
+        && request.resource.data.get('kdf_iter', 310000) >= 310000 && request.resource.data.get('kdf_iter', 310000) <= 10000000;
+      allow delete: if signedIn() && userId == uid() && freshSession();
     }
 
     // ---------------------------------------------------------------- users
     function userKeys() {
       return request.resource.data.keys().hasOnly(['username', 'display_name', 'color', 'public_key', 'class_id',
-        'role', 'status', 'created_at', 'invite_code', 'trusted', 'principal', 'muted_until', 'acting_until']);
+        'role', 'status', 'created_at', 'invite_code', 'trusted', 'principal', 'muted_until', 'acting_until', 'sessions_after']);
     }
     // Leaving a class (or being removed) ends any mute and any handover: nothing carries over to another class.
     function cleared(a) { return a.get('muted_until', null) == null && a.get('acting_until', null) == null; }
+    // The invitation behind a join request. Its code is in join_codes/{me} (same batch), or on the user document for an
+    // app not updated yet (dropped right after, and at the approval).
+    function joinInvite(a) {
+      let code = a.get('invite_code', null) is string ? a.invite_code
+        : getAfter(/databases/$(database)/documents/join_codes/$(uid())).data.code;
+      return get(/databases/$(database)/documents/invites/$(code)).data;
+    }
     function selfUpdate(userId) {
       let b = resource.data;
       let a = request.resource.data;
-      return userId == uid() && userKeys() && a.username == b.username && a.created_at == b.created_at && (
-        // profile (an active member's new key goes through the branch below)
+      return userId == uid() && sessionOk(b) && userKeys() && a.username == b.username && a.created_at == b.created_at && (
+        // profile (an active member's new key goes through the branch below). A delegate may stay active with a new key:
+        // the only delegate of a class couldn't be approved by anyone. That gives nothing by itself: the other devices
+        // remember each member's key and share nothing with a new one until someone checks it (js/pins.js).
         (onlyChanged(['display_name', 'color', 'public_key']) && str(a.display_name, 1, 40) && validColor(a.color)
             && str(a.public_key, 50, 400) && (a.public_key == b.public_key || b.status != 'active' || b.role == 'delegate'))
         // new key (password reset) → back to "pending": a delegate re-approves before the class keys are shared again
-        || (onlyChanged(['public_key', 'status']) && b.status == 'active' && a.status == 'pending' && b.role != 'delegate'
+        // (a delegate too, when another delegate can approve them: the app decides, see resetIdentity in keyring.js)
+        || (onlyChanged(['public_key', 'status']) && b.status == 'active' && a.status == 'pending'
             && str(a.public_key, 50, 400))
+        // close every session opened before mine (the password was typed less than 15 minutes ago)
+        || (onlyChanged(['sessions_after']) && a.sessions_after is int && a.sessions_after <= request.auth.token.auth_time
+            && a.sessions_after > b.get('sessions_after', 0) && request.time.toMillis() / 1000 - request.auth.token.auth_time < 900)
+        // drop the invite code used to join (a teacher's code must not stay readable by the class)
+        || (onlyChanged(['invite_code']) && a.get('invite_code', null) == null)
         // join a class with an invite code → pending (as student or teacher, depending on the code)
         || (onlyChanged(['class_id', 'status', 'role', 'invite_code']) && b.class_id == null
-            && a.status == 'pending' && a.invite_code is string
-            && get(/databases/$(database)/documents/invites/$(a.invite_code)).data.class_id == a.class_id
-            && a.role == get(/databases/$(database)/documents/invites/$(a.invite_code)).data.get('role', 'student'))
+            && a.status == 'pending' && a.class_id is string
+            && joinInvite(a).class_id == a.class_id && a.role == joinInvite(a).get('role', 'student'))
         // create a class (same batch) → delegate
         || (onlyChanged(['class_id', 'status', 'role']) && b.class_id == null
             && a.status == 'active' && a.role == 'delegate' && a.class_id is string
@@ -219,7 +260,8 @@ service cloud.firestore {
       let b = resource.data;
       let a = request.resource.data;
       return userId != uid() && b.class_id != null && isDelegate(b.class_id) && (
-        (onlyChanged(['status']) && b.status == 'pending' && a.status == 'active')
+        // approval: the invite code used to join is dropped at the same time (a teacher's code must not stay readable)
+        (onlyChanged(['status', 'invite_code']) && b.status == 'pending' && a.status == 'active' && a.get('invite_code', null) == null)
         || (onlyChanged(['class_id', 'status', 'role', 'trusted', 'principal', 'muted_until', 'acting_until']) && a.class_id == null && a.status == 'none'
             && a.role == 'student' && notTrusted(a) && notPrincipal(a) && cleared(a))
         // student roles: élève / suppléant / délégué
@@ -240,10 +282,15 @@ service cloud.firestore {
       );
     }
 
+    function classmateDoc() {
+      return exists(userPath(uid())) && sessionOk(me()) && me().class_id != null && resource.data.class_id == me().class_id
+        && (me().status == 'active' || resource.data.role == 'delegate');
+    }
     match /users/{userId} {
-      allow get: if signedIn() && (userId == uid()
-        || (exists(userPath(uid())) && me().class_id != null && resource.data.class_id == me().class_id));
-      allow list: if signedIn() && exists(userPath(uid())) && me().class_id != null && resource.data.class_id == me().class_id;
+      // The roster is for approved members. Someone still waiting for approval only sees the delegates (their names
+      // are shown on the waiting screen).
+      allow get: if signedIn() && (userId == uid() || classmateDoc());
+      allow list: if signedIn() && classmateDoc();
       allow create: if signedIn() && userId == uid() && userKeys()
         && request.resource.data.class_id == null && request.resource.data.role == 'student'
         && request.resource.data.status == 'none' && request.resource.data.created_at == request.time
@@ -252,7 +299,7 @@ service cloud.firestore {
         && validColor(request.resource.data.color)
         && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == uid();
       allow update: if signedIn() && (selfUpdate(userId) || delegateUpdate(userId));
-      allow delete: if signedIn() && userId == uid() && resource.data.class_id == null;
+      allow delete: if signedIn() && userId == uid() && sessionOk(resource.data) && resource.data.class_id == null;
     }
 
     // ---------------------------------------------------------------- invites
@@ -271,6 +318,15 @@ service cloud.firestore {
 
     // ---------------------------------------------------------------- classes
     match /classes/{cid} {
+      // key_check.{epoch}: fingerprint of that class key (an HMAC, it says nothing about the key), written once with the
+      // key. A member who receives another key under that number sees that it is a fake.
+      function keyCheckAdded(epoch) {
+        return request.resource.data.key_check is map
+          && request.resource.data.key_check.diff(resource.data.get('key_check', {})).affectedKeys().hasOnly([string(epoch)])
+          && !(string(epoch) in resource.data.get('key_check', {}))
+          && str(request.resource.data.key_check[string(epoch)], 40, 60);
+      }
+      function myShare(epoch) { return /databases/$(database)/documents/classes/$(cid)/shares/$(string(epoch) + '_' + uid()); }
       allow get: if signedIn() && exists(userPath(uid())) && me().class_id == cid;
       allow list: if false;
       allow create: if signedIn()
@@ -287,7 +343,11 @@ service cloud.firestore {
         || (onlyChanged(['invite_code']) && getAfter(/databases/$(database)/documents/invites/$(request.resource.data.invite_code)).data.class_id == cid)
         // the teachers' code moved to secrets/codes: it can only be removed from here
         || (onlyChanged(['teacher_code']) && !('teacher_code' in request.resource.data))
-        || (onlyChanged(['key_epoch']) && request.resource.data.key_epoch == resource.data.key_epoch + 1)
+        || (onlyChanged(['key_epoch', 'key_check']) && request.resource.data.key_epoch == resource.data.key_epoch + 1
+            && (!('key_check' in changed()) || keyCheckAdded(request.resource.data.key_epoch)))
+        // very first key of a new class (same batch as the first share)
+        || (onlyChanged(['key_check']) && resource.data.key_epoch == 1 && keyCheckAdded(1)
+            && !exists(myShare(1)) && existsAfter(myShare(1)))
         // slow mode, in seconds between two messages of a student (0 = off)
         || (onlyChanged(['slow']) && request.resource.data.slow is int && request.resource.data.slow >= 0 && request.resource.data.slow <= 600)
         // Monday of a "semaine A" (timetables alternating A / B weeks)
@@ -300,7 +360,9 @@ service cloud.firestore {
       match /shares/{shareId} {
         allow read: if isActiveMember(cid);
         allow create: if isActiveMember(cid)
-          && request.resource.data.keys().hasOnly(['epoch', 'user_id', 'from_user_id', 'from_public_key', 'iv', 'wrapped'])
+          && request.resource.data.keys().hasOnly(['epoch', 'user_id', 'from_user_id', 'from_public_key', 'to_public_key', 'iv', 'wrapped'])
+          // the key it was made for (missing from older apps)
+          && request.resource.data.get('to_public_key', null) in [null, getAfter(userPath(request.resource.data.user_id)).data.public_key]
           && shareId == string(request.resource.data.epoch) + '_' + request.resource.data.user_id
           && request.resource.data.from_user_id == uid()
           && request.resource.data.from_public_key == me().public_key
@@ -311,6 +373,20 @@ service cloud.firestore {
               || (isDelegate(cid) && request.resource.data.epoch == getAfter(classPath(cid)).data.key_epoch));
         allow update: if false;
         allow delete: if isActiveMember(cid) && (resource.data.user_id == uid() || isDelegate(cid));
+      }
+
+      // « I checked this member's key » by a delegate or a teacher (approval, or number compared in person): the other
+      // devices then accept a key that changed (js/pins.js). `proof` is an HMAC made with the class key, so it can't be
+      // made up from the server side.
+      match /vouches/{userId} {
+        allow read: if isActiveMember(cid);
+        allow create, update: if (isDelegate(cid) || isTeacher(cid)) && userId != uid()
+          && request.resource.data.keys().hasOnly(['by', 'public_key', 'epoch', 'proof', 'created_at'])
+          && request.resource.data.by == uid() && request.resource.data.created_at == request.time
+          && request.resource.data.epoch is int && str(request.resource.data.proof, 40, 60)
+          && getAfter(userPath(userId)).data.class_id == cid
+          && request.resource.data.public_key == getAfter(userPath(userId)).data.public_key;
+        allow delete: if (signedIn() && userId == uid()) || isDelegate(cid);
       }
 
       // Delegates only: the teachers' invite code (the class document itself is readable by every member).
@@ -336,6 +412,31 @@ service cloud.firestore {
           && (!exists(/databases/$(database)/documents/classes/$(cid)/rate/$(uid()))
               || request.time > resource.data.last + duration.value(slowSecs(cid), 's'));
       }
+
+      // Daily allowance: the collections that can hold big documents (files, stickers, flashcards, wall, lists…) are
+      // counted, so that one member can't fill the database. Each new document comes with the counter in the same batch
+      // and the counter names it (`file` / `post`): one step = one document. A new 24 h window starts when the last one
+      // is over. ⚠️ public/js/quota.js writes it.
+      match /quota/{userId} {
+        function step(n, o) { return n != '' && n != o ? 1 : 0; }
+        function quotaOk(d, r, fresh) {
+          return d.keys().hasOnly(['start', 'files', 'posts', 'file', 'post']) && str(d.file, 0, 60) && str(d.post, 0, 80)
+            && d.files == (fresh ? 0 : r.files) + step(d.file, r.file) && d.files <= 200
+            && d.posts == (fresh ? 0 : r.posts) + step(d.post, r.post) && d.posts <= 60;
+        }
+        allow read: if false;
+        allow create: if isActiveMember(cid) && userId == uid() && request.resource.data.start == request.time
+          && quotaOk(request.resource.data, {'file': '', 'post': ''}, true);
+        allow update: if isActiveMember(cid) && userId == uid()
+          && ((request.resource.data.start == resource.data.start && quotaOk(request.resource.data, resource.data, false))
+              || (request.resource.data.start == request.time && request.time > resource.data.start + duration.value(24, 'h')
+                  && quotaOk(request.resource.data, resource.data, true)));
+        // Only when leaving the class (same batch): deleting it otherwise would reset the count.
+        allow delete: if signedIn() && userId == uid()
+          && (!existsAfter(userPath(uid())) || getAfter(userPath(uid())).data.class_id != cid);
+      }
+      function quotaAfter() { return getAfter(/databases/$(database)/documents/classes/$(cid)/quota/$(uid())).data; }
+      function countedPost(id) { return quotaAfter().post == id; }
 
       // Every moderation action on a message is written in the moderation log in the same batch.
       function logged(id) {
@@ -405,13 +506,17 @@ service cloud.firestore {
       match /reports/{rid} {
         function validEvidence(items) { return items is list && items.size() >= 1 && items.size() <= 25; }
         allow read: if isActiveMember(cid)
-          && (resource.data.reporter_id == uid() || handlesReports(cid, resource.data.channel));
+          && (resource.data.reporter_id == uid()
+              || (handlesReports(cid, resource.data.channel) && resource.data.reported_id != uid()));
         allow create: if isActiveMember(cid)
           && request.resource.data.keys().hasOnly(['reporter_id', 'reported_id', 'message_id', 'reason', 'comment',
                'evidence', 'status', 'handled_by', 'created_at', 'expire_at', 'channel'])
           && isChannel(request.resource.data.channel) && canChannel(cid, request.resource.data.channel)
           && request.resource.data.reporter_id == uid()
-          && request.resource.data.reported_id is string
+          && request.resource.data.reported_id is string && request.resource.data.message_id is string
+          // the reported message exists in that channel and was written by the reported member
+          && get(/databases/$(database)/documents/classes/$(cid)/$(request.resource.data.channel)/$(request.resource.data.message_id)).data.user_id
+             == request.resource.data.reported_id
           && request.resource.data.reason in ['harcelement', 'insulte', 'menace', 'contenu_choquant', 'usurpation', 'autre']
           && str(request.resource.data.comment, 0, 1000)
           && validEvidence(request.resource.data.evidence)
@@ -488,7 +593,10 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['uploader', 'n', 'data'])
           && request.resource.data.uploader == uid()
           && request.resource.data.n is int && request.resource.data.n >= 0 && request.resource.data.n < 20
-          && request.resource.data.data is bytes && request.resource.data.data.size() <= 950000;
+          && request.resource.data.data is bytes && request.resource.data.data.size() <= 950000
+          // "<file id>_<piece number>", and counted (200 pieces a day)
+          && chunkId.matches('^[A-Za-z0-9]{20}_[0-9]{1,2}$') && chunkId.split('_')[1] == string(request.resource.data.n)
+          && quotaAfter().file == chunkId;
         allow update: if false;
         allow delete: if isActiveMember(cid) && (resource.data.uploader == uid() || isDelegate(cid));
       }
@@ -613,6 +721,79 @@ service cloud.firestore {
         }
       }
 
+      // Appels à deux ou en groupe (8 au plus) : une « salle » dit qui est invité, qui sonne et qui est dans l'appel.
+      // Chacun ne bouge que lui-même (rejoindre, refuser, partir) ; quelqu'un dans l'appel peut inviter d'autres élèves.
+      // La mise en relation passe par des « liens » entre deux participants, chiffrés avec la clé de leur paire (une
+      // paire bloquée ne peut pas se relier) ; le son et l'image vont d'un navigateur à l'autre (DTLS-SRTP).
+      match /rooms/{rid} {
+        function invitee(d) { return isStudent(cid) && uid() in d.invited; }
+        function within(l, d) { return l is list && l.toSet().difference(d.invited.toSet()).size() == 0; }
+        function validRoom(d) {
+          return d.keys().hasOnly(['host', 'invited', 'ringing', 'in', 'declined', 'video', 'state', 'rang_at', 'created_at', 'updated_at'])
+            && d.invited is list && d.invited.size() >= 2 && d.invited.size() <= 8 && d.invited.toSet().size() == d.invited.size()
+            && within(d.ringing, d) && within(d.in, d) && within(d.declined, d)
+            && d.video is bool && d.state in ['open', 'ended'] && d.rang_at is timestamp && d.updated_at == request.time;
+        }
+        // Only my own entry is added to or removed from that list.
+        function onlyMe(n, o) { return n.toSet().difference(o.toSet()).union(o.toSet().difference(n.toSet())).hasOnly([uid()]); }
+        function myAnswer(n, o) {
+          return n.invited == o.invited && n.rang_at == o.rang_at
+            && (n.state == 'ended'
+              || (n.ringing.toSet().difference(o.ringing.toSet()).size() == 0 && o.ringing.toSet().difference(n.ringing.toSet()).hasOnly([uid()])));
+        }
+        function invitation(n, o) {
+          return uid() in o.in && uid() in n.in && n.state == 'open' && n.rang_at == request.time
+            && n.invited.toSet().hasAll(o.invited)
+            && o.ringing.toSet().difference(n.ringing.toSet()).size() == 0
+            && n.ringing.toSet().intersection(n.in.toSet()).size() == 0;
+        }
+        allow get: if invitee(resource.data);
+        allow list: if isStudent(cid) && uid() in resource.data.ringing;
+        allow create: if isStudent(cid) && validRoom(request.resource.data)
+          && request.resource.data.host == uid() && request.resource.data.invited[0] == uid()
+          && request.resource.data.in == [uid()] && request.resource.data.declined.size() == 0
+          && request.resource.data.ringing.toSet() == request.resource.data.invited.toSet().difference([uid()].toSet())
+          && request.resource.data.state == 'open' && request.resource.data.rang_at == request.time
+          && request.resource.data.created_at == request.time;
+        allow update: if invitee(resource.data) && resource.data.state == 'open' && validRoom(request.resource.data)
+          && onlyChanged(['invited', 'ringing', 'in', 'declined', 'state', 'rang_at', 'updated_at'])
+          && onlyMe(request.resource.data.in, resource.data.in) && onlyMe(request.resource.data.declined, resource.data.declined)
+          // The call ends when the last one leaves (and nobody rings any more).
+          && (request.resource.data.state == 'open' || (request.resource.data.in.size() == 0 && request.resource.data.ringing.size() == 0))
+          && (myAnswer(request.resource.data, resource.data) || invitation(request.resource.data, resource.data));
+        allow delete: if false;
+
+        match /links/{lid} {
+          function room() { return get(/databases/$(database)/documents/classes/$(cid)/rooms/$(rid)).data; }
+          function linkParty(d) { return isStudent(cid) && uid() in [d.from, d.to]; }
+          allow get: if linkParty(resource.data);
+          // Written so a query on « to == me » can be proven.
+          allow list: if isStudent(cid) && (resource.data.to == uid() || resource.data.from == uid());
+          allow create: if isStudent(cid)
+            && request.resource.data.keys().hasOnly(['pair', 'from', 'to', 'offer', 'answer', 'created_at', 'updated_at'])
+            && request.resource.data.from == uid() && request.resource.data.to is string && request.resource.data.to != uid()
+            && room().state == 'open' && uid() in room().in && request.resource.data.to in room().in
+            && request.resource.data.pair == (uid() < request.resource.data.to ? uid() + '_' + request.resource.data.to : request.resource.data.to + '_' + uid())
+            && (!exists(pairPath(request.resource.data.pair)) || get(pairPath(request.resource.data.pair)).data.blocked.size() == 0)
+            && sealedBlob(request.resource.data.offer) && request.resource.data.answer == null
+            && request.resource.data.created_at == request.time && request.resource.data.updated_at == request.time;
+          allow update: if isStudent(cid) && resource.data.to == uid() && resource.data.answer == null
+            && onlyChanged(['answer', 'updated_at']) && sealedBlob(request.resource.data.answer)
+            && request.resource.data.updated_at == request.time;
+          allow delete: if false;
+
+          match /ice/{iid} {
+            function link() { return get(/databases/$(database)/documents/classes/$(cid)/rooms/$(rid)/links/$(lid)).data; }
+            allow read: if linkParty(link());
+            allow create: if linkParty(link())
+              && request.resource.data.keys().hasOnly(['from', 'iv', 'ciphertext', 'created_at'])
+              && request.resource.data.from == uid() && request.resource.data.created_at == request.time
+              && str(request.resource.data.iv, 10, 32) && str(request.resource.data.ciphertext, 10, 4000);
+            allow update, delete: if false;
+          }
+        }
+      }
+
       // Countdowns (holidays, tests, trips): added by delegates, deputies and teachers.
       match /events/{eid} {
         function validEvent(d) {
@@ -640,7 +821,8 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['kind', 'slot_id', 'date', 'epoch', 'iv', 'ciphertext', 'by', 'created_at'])
           && request.resource.data.kind in ['absent', 'room', 'cancel'] && isDate(request.resource.data.date)
           && request.resource.data.slot_id is string && request.resource.data.by == uid()
-          && request.resource.data.created_at == request.time && sealed(request.resource.data, 2000);
+          && request.resource.data.created_at == request.time && sealed(request.resource.data, 2000)
+          && countedPost('alerts/' + aid);
         allow update: if false;
         allow delete: if isActiveMember(cid) && (resource.data.by == uid() || isStaff(cid));
       }
@@ -652,7 +834,8 @@ service cloud.firestore {
         allow create: if isActiveMember(cid)
           && request.resource.data.keys().hasOnly(['due', 'epoch', 'iv', 'ciphertext', 'by', 'created_at'])
           && isDate(request.resource.data.due) && request.resource.data.by == uid()
-          && request.resource.data.created_at == request.time && sealed(request.resource.data, 4000);
+          && request.resource.data.created_at == request.time && sealed(request.resource.data, 4000)
+          && countedPost('homework/' + hid);
         allow update: if false;
         allow delete: if isActiveMember(cid) && (resource.data.by == uid() || isStaff(cid));
       }
@@ -663,8 +846,10 @@ service cloud.firestore {
         allow read, delete: if signedIn() && resource.data.user_id == uid();
         allow create: if isActiveMember(cid)
           && request.resource.data.keys().hasOnly(['user_id', 'channel', 'epoch', 'iv', 'ciphertext', 'send_at', 'created_at'])
-          && request.resource.data.user_id == uid()
+          && request.resource.data.user_id == uid() && notMuted()
           && isChannel(request.resource.data.channel) && canPost(cid, request.resource.data.channel, request.resource.data)
+          // same anti-spam / slow mode as a message sent right away
+          && getAfter(/databases/$(database)/documents/classes/$(cid)/rate/$(uid())).data.last == request.time
           && request.resource.data.epoch == get(classPath(cid)).data.key_epoch
           && str(request.resource.data.iv, 10, 32) && str(request.resource.data.ciphertext, 10, 60000)
           && request.resource.data.send_at is timestamp && request.resource.data.send_at > request.time
@@ -674,19 +859,258 @@ service cloud.firestore {
       }
 
       // ------------------------------------------------ class life (fun)
-      // Personal counters (XP, streak, badges, weekly challenges): written by the member only, seen by the class.
+      // Personal counters (XP, streak, badges, weekly challenges): written by the member only (a transaction in
+      // stats.js), seen by the class. Anti-cheat (design/specs/xp-audit-verifie.md): XP only goes up, at most +300 per
+      // write and 1 000 per day; one write every 3 s; each activity capped per day (`today`); day / week / streak follow
+      // the SERVER clock (±1 day: the app counts in local days); badges must match the counters; no delete + create to
+      // start again with more. ⚠️ Keep the weights and the daily caps (paid() calls in counted()), the kinds of
+      // activities (2) and the new badges (1) per write equal to RULES / LIMITS.kinds / LIMITS.badges in stats.js.
+      // Firestore evaluates at most 1 000 expressions per request (beyond, the write is refused): what did not change
+      // is not checked again (it was when it was written), and one write counts at most 2 kinds of activities and adds
+      // at most 1 badge (stats.js sends the rest with the next write, 3.5 s later at the soonest).
       match /stats/{userId} {
-        function count(v) { return v is int && v >= 0 && v <= 10000000; }
+        // Days are numbered from 1 Jan 2020 like dayIndex() in daily.js (18262 days from 1970 to 2020), compared with
+        // products only. nearToday: within one day of the server's (UTC) date.
+        function nearToday(x) {
+          return (x + 18261) * 86400000 <= request.time.toMillis() && request.time.toMillis() < (x + 18264) * 86400000;
+        }
+        // More than one day ahead of the server's date (a phone's wrong clock): such a stored day may be brought back.
+        function ahead(x) { return (x + 18261) * 86400000 > request.time.toMillis(); }
+        // Weeks (weekIndex() = (day + 2) / 7): beyond the week of tomorrow.
+        function weekAhead(w) { return (7 * w + 18259) * 86400000 > request.time.toMillis(); }
+        function counters(m) {
+          return m is map && m.keys().hasOnly(['messages', 'voice', 'reactions', 'votes', 'qotd', 'compliments',
+                                               'quizzes', 'games', 'cards', 'pomodoros']);
+        }
+        // A badge is only there if the counters justify it. Only the badge this write adds is checked (one at most per
+        // write): the others were when they came, and what justifies them (total, xp, best_streak) never goes down.
+        function badgesOk(d, old) {
+          let nb = d.badges.toSet().difference(old.toSet());
+          return d.badges is list && d.badges.size() <= 16
+            && d.badges.hasOnly(['first', 'chatty', 'legend', 'voice', 'react', 'voter', 'thinker', 'kind', 'reviser',
+                                 'gamer', 'memory', 'focus', 'streak7', 'streak30', 'xp1000', 'xp10000'])
+            && (nb.size() == 0 || (nb.size() == 1 && earned(d, nb, d.total)));
+        }
+        // b: the new badge (looked for by groups of four, to evaluate less).
+        function earned(d, b, t) {
+          return (!b.hasAny(['first', 'chatty', 'legend', 'voice'])
+                  || ((!('first' in b) || t.get('messages', 0) >= 1) && (!('chatty' in b) || t.get('messages', 0) >= 30)
+                      && (!('legend' in b) || t.get('messages', 0) >= 200) && (!('voice' in b) || t.get('voice', 0) >= 1)))
+            && (!b.hasAny(['react', 'voter', 'thinker', 'kind'])
+                || ((!('react' in b) || t.get('reactions', 0) >= 20) && (!('voter' in b) || t.get('votes', 0) >= 10)
+                    && (!('thinker' in b) || t.get('qotd', 0) >= 10) && (!('kind' in b) || t.get('compliments', 0) >= 5)))
+            && (!b.hasAny(['reviser', 'gamer', 'memory', 'focus'])
+                || ((!('reviser' in b) || t.get('quizzes', 0) >= 10) && (!('gamer' in b) || t.get('games', 0) >= 10)
+                    && (!('memory' in b) || t.get('cards', 0) >= 40) && (!('focus' in b) || t.get('pomodoros', 0) >= 5)))
+            && (!b.hasAny(['streak7', 'streak30', 'xp1000', 'xp10000'])
+                || ((!('streak7' in b) || d.best_streak >= 7) && (!('streak30' in b) || d.best_streak >= 30)
+                    && (!('xp1000' in b) || d.xp >= 1000) && (!('xp10000' in b) || d.xp >= 10000)));
+        }
+        // old: the badges already stored ([] for a new document). (`today` keys: see counted().)
+        function shape(d, old) {
+          return d.keys().hasOnly(['xp', 'streak', 'best_streak', 'last_day', 'week', 'w', 'total', 'today', 'badges',
+                                   'xp_day', 'day_xp', 'updated_at'])
+            // whole numbers (a sum of ints only is an int), >= 0 (best_streak >= streak), and not too big
+            && (d.xp + d.streak + d.best_streak + d.last_day + d.week + d.xp_day + d.day_xp) is int
+            && d.xp >= 0 && d.streak >= 0 && d.last_day >= 0 && d.week >= 0 && d.xp_day >= 0 && d.day_xp >= 0
+            && d.xp <= 10000000 && d.day_xp <= 1000 && d.streak <= d.best_streak
+            && !ahead(d.last_day) && !ahead(d.xp_day) && !weekAhead(d.week)
+            && counters(d.w) && counters(d.total) && d.today is map
+            && badgesOk(d, old) && d.updated_at == request.time;
+        }
+        // One activity whose total changed (n / c: new total / today; o: old total; b: old today if the day is the same,
+        // else {} as a new day starts at 0): +1 or more, an int, and its count of the day follows (+ the same) within
+        // the daily cap. Gives the XP it is worth (weight × count), or 100 000 when wrong (more than any write's gain).
+        function paid(n, c, o, b, t, weight, cap) {
+          let inc = n.get(t, 0) - o.get(t, 0);
+          return (n.get(t, 0) is int && inc > 0 && c.get(t, 0) - b.get(t, 0) == inc && c.get(t, 0) <= cap)
+            ? inc * weight : 100000;
+        }
+        // ch: the activities whose total changed (2 kinds at most). For all the others the count of the day may not
+        // change either (`today` diff within ch). Every counted activity is paid for: what they are worth is at most
+        // the XP this write gains (no counters, hence no badges, without the XP they earn).
+        function counted(n, c, o, b, ch, gain) {
+          return ch.size() <= 2 && c.diff(b).affectedKeys().difference(ch).size() == 0
+            && (ch.size() == 0
+                || ('messages' in ch ? paid(n, c, o, b, 'messages', 2, 2) : 0)
+                   + ('voice' in ch ? paid(n, c, o, b, 'voice', 5, 2) : 0)
+                   + ('reactions' in ch ? paid(n, c, o, b, 'reactions', 1, 2) : 0)
+                   + ('votes' in ch ? paid(n, c, o, b, 'votes', 3, 2) : 0)
+                   + ('qotd' in ch ? paid(n, c, o, b, 'qotd', 10, 1) : 0)
+                   + ('compliments' in ch ? paid(n, c, o, b, 'compliments', 10, 2) : 0)
+                   + ('quizzes' in ch ? paid(n, c, o, b, 'quizzes', 15, 2) : 0)
+                   + ('games' in ch ? paid(n, c, o, b, 'games', 10, 2) : 0)
+                   + ('cards' in ch ? paid(n, c, o, b, 'cards', 1, 2) : 0)
+                   + ('pomodoros' in ch ? paid(n, c, o, b, 'pomodoros', 20, 2) : 0)
+                   <= gain);
+        }
+        // o: the stored document ({'xp_day': -1} for a new one); gain: the XP this write adds.
+        function todayOk(d, o, gain) {
+          let ot = o.get('total', {});
+          return counted(d.total, d.today, ot, d.xp_day == o.get('xp_day', 0) ? o.get('today', {}) : {},
+                         d.total.diff(ot).affectedKeys(), gain);
+        }
+        // XP only goes up: at most +300 per write and 1 000 per day (day_xp, counted on xp_day, which never goes back).
+        function xpOk(d, o) {
+          let gain = d.xp - o.xp;
+          let od = o.get('xp_day', 0);
+          return gain >= 0 && gain <= 300
+            && ((d.xp_day == od && d.day_xp == o.get('day_xp', 0) + gain)
+                || ((d.xp_day > od || ahead(od)) && nearToday(d.xp_day) && d.day_xp == gain));
+        }
+        // Daily visit: last_day only moves forward, to a day near the server's date; the streak goes on (+1) only from
+        // the day before, otherwise starts again at 1. A day stored in the future comes back (streak at 1).
+        function dayOk(d, o) {
+          return (d.last_day == o.last_day && d.streak == o.streak && d.best_streak == o.best_streak)
+            || ((d.last_day > o.last_day || ahead(o.last_day)) && nearToday(d.last_day)
+                && ((d.last_day == o.last_day + 1 && d.streak == o.streak + 1) || (d.last_day != o.last_day + 1 && d.streak == 1))
+                && ((d.streak > o.best_streak && d.best_streak == d.streak)
+                    || (d.streak <= o.best_streak && d.best_streak == o.best_streak)));
+        }
+        // Weekly challenges: the week only moves forward (a week stored in the future may come back).
+        function weekOk(d, o) { return d.week >= o.week || weekAhead(o.week); }
         allow read: if isActiveMember(cid);
-        allow create, update: if isActiveMember(cid) && userId == uid()
-          && request.resource.data.keys().hasOnly(['xp', 'streak', 'best_streak', 'last_day', 'week', 'w', 'total', 'badges', 'updated_at'])
-          && count(request.resource.data.xp) && count(request.resource.data.streak) && count(request.resource.data.best_streak)
-          && count(request.resource.data.last_day) && count(request.resource.data.week)
-          && request.resource.data.w is map && request.resource.data.w.size() <= 20
-          && request.resource.data.total is map && request.resource.data.total.size() <= 20
-          && request.resource.data.badges is list && request.resource.data.badges.size() <= 60
+        // First write: small, so that a reset by the staff can't be dodged by creating a big document again.
+        allow create: if inClass(cid) && userId == uid() && shape(request.resource.data, [])
+          && request.resource.data.xp <= 100 && request.resource.data.day_xp == request.resource.data.xp
+          && nearToday(request.resource.data.xp_day) && request.resource.data.best_streak <= 1
+          && (request.resource.data.last_day == 0 || nearToday(request.resource.data.last_day))
+          && todayOk(request.resource.data, {'xp_day': -1}, request.resource.data.xp);
+        allow update: if inClass(cid) && userId == uid() && shape(request.resource.data, resource.data.get('badges', []))
+          && request.time > resource.data.updated_at + duration.value(3, 's')
+          && xpOk(request.resource.data, resource.data) && dayOk(request.resource.data, resource.data)
+          && weekOk(request.resource.data, resource.data)
+          && todayOk(request.resource.data, resource.data, request.resource.data.xp - resource.data.xp);
+        // Reset by the delegates / deputies / teachers (a cheater), or erased by its owner when leaving the class or
+        // deleting the account (same batch). Never otherwise: delete + create would dodge the limits above.
+        allow delete: if isStaff(cid)
+          || (signedIn() && userId == uid() && (!existsAfter(userPath(uid())) || getAfter(userPath(uid())).data.class_id != cid));
+      }
+
+      // ------------------------------------------------ 🐾 Le compagnon de la classe (public/js/pets.js)
+      // ONE pet for the whole class (pet/current), looked after by every active member. Only numbers, dates and member
+      // ids: no text. One action per write, everything checked with the SERVER clock:
+      // - each member has their OWN cooldown per action (care.{uid}.{action}) and a care count (care.{uid}.n, +1 per care);
+      // - the level written is exactly the one computed here: neglect recomputed from care_at / board_until (72 h of
+      //   grace, then 1 level per started day, 15 min of slack for device clocks) plus the action's gain, capped at 30.99
+      //   (nobody can push it up faster, nor knock it down);
+      // - species = speciesAt(egg_at) (the server millisecond of the egg: nobody chooses);
+      // - the class Encyclopédie (dex) only grows, and only by the current species × stage;
+      // - level 0 = it has flown away: only a new egg (any member);
+      // - events (hatching, evolution) for the shared animations, seen.{uid} written by that member only;
+      // - pension (holidays): delegates only;
+      // - leaving the class: that member's own entries (care.{uid}, seen.{uid}) are erased in the same batch.
+      // ⚠️ Keep these numbers equal to PET / speciesAt / stageOf in pets.js and creatures.js (tests/pets.test.mjs checks).
+      match /pet/{petId} {
+        // int() truncates: the values are >= 0 here, so it is the floor (and it works whether / gives an int or a float).
+        function lost(r) {
+          let bu = r.get('board_until', null);
+          let base = bu != null && bu > r.care_at ? bu : r.care_at;
+          let idle = request.time.toMillis() - 900000 - base.toMillis();
+          return idle < 259200000 ? 0 : 1 + int((idle - 259200000) / 86400000);
+        }
+        // affection points now (100 per level; a level lost to neglect also resets the progress)
+        function before(r) { return lost(r) > 0 ? (r.lvl - lost(r)) * 100 : r.lvl * 100 + r.aff; }
+        function alive(r) { return r.phase == 'pet' && r.lvl - lost(r) > 0; }
+        // The egg's server millisecond decides: 60 / 28 / 10 / 2 % (commun / rare / épique / légendaire).
+        function speciesAt(t) {
+          let ms = t.toMillis();
+          let m = ms % 100;
+          let k = int(ms / 100);
+          return m < 60 ? k % 50 : (m < 88 ? 50 + k % 30 : (m < 98 ? 80 + k % 15 : 95 + k % 5));
+        }
+        function stageOf(sp, l) { return sp < 50 ? (l < 6 ? 1 : (l < 15 ? 2 : 3)) : (l < 5 ? 1 : (l < 12 ? 2 : (l < 20 ? 3 : 4))); }
+        function evId(x) { return x.get(['ev', 'id'], 0); }
+        function touched() { return request.resource.data.diff(resource.data).affectedKeys(); }
+        // dex: nothing removed, at most the one given code added.
+        function dexAdds(r, d, code) {
+          return d.dex is list && d.dex.size() <= 400 && r.dex.toSet().difference(d.dex.toSet()).size() == 0
+            && d.dex.toSet().difference(r.dex.toSet()).hasOnly([code]);
+        }
+        function levelOk(d) { return d.lvl is int && d.aff is int && d.lvl >= 1 && d.lvl <= 30 && d.aff >= 0 && d.aff < 100; }
+        // seen.{uid}: the last event this member has watched; only their own entry, never beyond the latest event.
+        function seenOk(r, d) {
+          return !('seen' in touched())
+            || (d.seen is map && d.seen.diff(r.get('seen', {})).affectedKeys().hasOnly([uid()])
+                && d.seen[uid()] is int && d.seen[uid()] >= 0 && d.seen[uid()] <= evId(d));
+        }
+        function event(d, k, id, st) {
+          return d.ev is map && d.ev.keys().hasOnly(['k', 'id', 'by', 'st']) && d.ev.k == k && d.ev.id == id && d.ev.by == uid() && d.ev.st == st;
+        }
+        // My own entry only: one more care, and the time of this action (my cooldown).
+        function cared(r, d, a) {
+          let o = r.get('care', {}).get(uid(), {});
+          return d.care is map && d.care.diff(r.get('care', {})).affectedKeys().hasOnly([uid()])
+            && d.care[uid()] is map && d.care[uid()].diff(o).affectedKeys().hasOnly(['n', a])
+            && d.care[uid()].n == o.get('n', 0) + 1 && d.care[uid()][a] == request.time;
+        }
+        // Caresser / Nourrir / Jouer / Laver. My cooldown: absent counts as "the day before the birth" (ready).
+        function care(r, d) {
+          let a = d.last;
+          let total = before(r) + {'pet': 3, 'feed': 10, 'play': 8, 'wash': 8}.get(a, 0);
+          let st = stageOf(r.species, d.lvl);
+          return a in ['pet', 'feed', 'play', 'wash'] && alive(r)
+            && touched().hasOnly(['last', 'by', 'care', 'care_at', 'board_until', 'lvl', 'aff', 'best', 'dex', 'ev', 'seen', 'updated_at'])
+            && cared(r, d, a) && d.care_at == request.time && d.get('board_until', null) == null
+            && request.time > r.get(['care', uid(), a], r.born_at - duration.value(1, 'd')) + duration.value({'pet': 1, 'feed': 4, 'play': 3, 'wash': 12}.get(a, 0), 'h')
+            && levelOk(d) && d.lvl * 100 + d.aff == (total > 3099 ? 3099 : total)
+            && d.best is int && d.best == (d.lvl > r.best ? d.lvl : r.best)
+            && dexAdds(r, d, r.species * 10 + st)
+            // an evolution (stage above the current one) may be announced to the class
+            && (!('ev' in touched()) || (st > stageOf(r.species, r.lvl - lost(r)) && event(d, 'evo', evId(r) + 1, st)))
+            && seenOk(r, d);
+        }
+        // Pension (holidays), delegates only: no loss, no gain, up to 62 days, renewable; any care ends it.
+        function board(r, d) {
+          return d.last == 'board' && isDelegate(cid) && alive(r)
+            && touched().hasOnly(['last', 'by', 'care_at', 'board_until', 'lvl', 'aff', 'updated_at'])
+            && d.care_at == request.time && d.board_until is timestamp
+            && d.board_until > request.time && d.board_until <= request.time + duration.value(62, 'd')
+            && levelOk(d) && d.lvl * 100 + d.aff == before(r);
+        }
+        // Opening the egg (any member): the species is the egg's; the class watches the hatching once each.
+        function hatch(r, d) {
+          return d.last == 'hatch' && r.phase == 'egg' && d.phase == 'pet'
+            && touched().hasOnly(['last', 'by', 'phase', 'species', 'born_at', 'care_at', 'board_until', 'lvl', 'aff', 'best', 'dex', 'ev', 'seen', 'updated_at'])
+            && d.species == speciesAt(r.egg_at) && d.born_at == request.time && d.care_at == request.time
+            && d.get('board_until', null) == null && d.lvl == 3 && d.aff == 0 && d.best == 3
+            && dexAdds(r, d, d.species * 10 + 1) && event(d, 'hatch', evId(r) + 1, 1) && seenOk(r, d);
+        }
+        // A new egg only once the companion has flown away (computed level 0); it joins the memories.
+        function lay(r, d) {
+          let p = d.past;
+          return d.last == 'lay' && r.phase == 'pet' && !alive(r) && d.phase == 'egg'
+            && touched().hasOnly(['last', 'by', 'phase', 'gen', 'egg_at', 'egg_by', 'past', 'updated_at'])
+            && d.gen == r.gen + 1 && d.egg_at == request.time && d.egg_by == uid()
+            // the older memories are kept as they were (only the oldest one leaves once there are 12), then this one.
+            // (No slice of an empty list: past[0:0] is an "index out of bound" error, which refused the first new egg.)
+            && p is list
+            && p == (r.past.size() < 12 ? r.past : r.past[r.past.size() - 11:r.past.size()]).concat([{'s': r.species, 'b': r.best, 'g': r.gen}]);
+        }
+        // Leaving the class (the same batch empties users/{uid}.class_id, see leave() in members.js): my own care count,
+        // cooldowns and "seen" go, nothing else. Never while staying (it would reset my cooldowns).
+        function forget(r, d) {
+          return touched().hasOnly(['care', 'seen'])
+            && !(uid() in d.get('care', {})) && d.get('care', {}).diff(r.get('care', {})).affectedKeys().hasOnly([uid()])
+            && !(uid() in d.get('seen', {})) && d.get('seen', {}).diff(r.get('seen', {})).affectedKeys().hasOnly([uid()])
+            && (!existsAfter(userPath(uid())) || getAfter(userPath(uid())).data.class_id != cid);
+        }
+        allow read: if isActiveMember(cid);
+        // The very first egg of the class (any member).
+        allow create: if inClass(cid) && petId == 'current'
+          && request.resource.data.keys().hasOnly(['v', 'phase', 'gen', 'egg_at', 'egg_by', 'last', 'by', 'dex', 'past', 'updated_at'])
+          && request.resource.data.v == 1 && request.resource.data.phase == 'egg' && request.resource.data.gen == 1
+          && request.resource.data.last == 'lay' && request.resource.data.by == uid() && request.resource.data.egg_by == uid()
+          && request.resource.data.egg_at == request.time && request.resource.data.dex == [] && request.resource.data.past == []
           && request.resource.data.updated_at == request.time;
-        allow delete: if isActiveMember(cid) && userId == uid();
+        allow update: if inClass(cid) && petId == 'current' && (
+          (touched().hasOnly(['seen']) && seenOk(resource.data, request.resource.data))
+          || forget(resource.data, request.resource.data)
+          || (request.resource.data.updated_at == request.time && request.resource.data.by == uid()
+              && (care(resource.data, request.resource.data) || board(resource.data, request.resource.data)
+                  || hatch(resource.data, request.resource.data) || lay(resource.data, request.resource.data))));
+        // Never: delete + create would re-roll the species and empty the class's Encyclopédie.
+        allow delete: if false;
       }
 
       // Compliments, playlist, class journal: encrypted posts with likes.
@@ -696,7 +1120,8 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['kind', 'by', 'to', 'month', 'epoch', 'iv', 'ciphertext', 'created_at'])
           && request.resource.data.kind in ['compliment', 'song', 'memory'] && request.resource.data.by == uid()
           && request.resource.data.get('to', '') is string && request.resource.data.get('month', '') is string
-          && request.resource.data.created_at == request.time && sealed(request.resource.data, 300000);
+          && request.resource.data.created_at == request.time && sealed(request.resource.data, 300000)
+          && countedPost('board/' + bid);
         allow update: if isActiveMember(cid) && onlyChanged(['likes']) && request.resource.data.likes is map
           && request.resource.data.likes.diff(resource.data.get('likes', {})).affectedKeys().hasOnly([uid()])
           && (!(uid() in request.resource.data.likes) || request.resource.data.likes[uid()] == true);
@@ -837,7 +1262,8 @@ service cloud.firestore {
           && request.resource.data.get('claims', {}) is map && request.resource.data.get('claims', {}).size() == 0
           && request.resource.data.get('paid', {}) is map && request.resource.data.get('paid', {}).size() == 0
           && request.resource.data.get('status', 'open') == 'open'
-          && sealed(request.resource.data, 200000);
+          && sealed(request.resource.data, 200000)
+          && countedPost('org/' + oid);
         allow update: if isActiveMember(cid) && (
           // "I bring it": each member only changes their own list of items
           (resource.data.kind == 'list' && onlyChanged(['claims'])
@@ -898,16 +1324,26 @@ service cloud.firestore {
         allow update: if (resource.data.by == uid() || isDelegate(cid)) && isActiveMember(cid)
           && onlyChanged(['open']) && request.resource.data.open is bool;
         allow delete: if resource.data.by == uid() || isDelegate(cid);
+        function votedPath() { return /databases/$(database)/documents/classes/$(cid)/surveys/$(sid)/voted/$(uid()); }
         match /answers/{aid} {
           function survey() { return get(/databases/$(database)/documents/classes/$(cid)/surveys/$(sid)).data; }
           // Results: the author of the questionnaire and the delegates (anonymous answers carry no name).
-          allow read: if survey().by == uid() || isDelegate(cid) || (!survey().anonymous && aid == uid() && isActiveMember(cid));
+          // (Its author must still be in the class.)
+          allow read: if (survey().by == uid() && isActiveMember(cid)) || isDelegate(cid) || (!survey().anonymous && aid == uid() && isActiveMember(cid));
           allow create: if isActiveMember(cid) && survey().open == true
             && request.resource.data.keys().hasOnly(['epoch', 'iv', 'ciphertext', 'created_at'])
             && request.resource.data.created_at == request.time && sealed(request.resource.data, 20000)
-            && (survey().anonymous || aid == uid());
+            && ((survey().anonymous && !exists(votedPath()) && existsAfter(votedPath()))
+                || (!survey().anonymous && aid == uid()));
           allow update: if false;
           allow delete: if survey().by == uid() || isDelegate(cid);
+        }
+        // "Already answered" markers of anonymous questionnaires: written once with the answer, never linked to it.
+        match /voted/{voterId} {
+          allow get: if isActiveMember(cid) && voterId == uid();
+          allow list: if false;
+          allow create: if isActiveMember(cid) && voterId == uid() && request.resource.data.keys().size() == 0;
+          allow update, delete: if false;
         }
       }
 
@@ -918,7 +1354,8 @@ service cloud.firestore {
         allow create: if isActiveMember(cid)
           && request.resource.data.keys().hasOnly(['by', 'count', 'epoch', 'iv', 'ciphertext', 'created_at'])
           && request.resource.data.by == uid() && request.resource.data.count is int && request.resource.data.count <= 60
-          && request.resource.data.created_at == request.time && sealed(request.resource.data, 200000);
+          && request.resource.data.created_at == request.time && sealed(request.resource.data, 200000)
+          && countedPost('decks/' + did);
         allow update: if false;
         allow delete: if isActiveMember(cid) && (resource.data.by == uid() || isStaff(cid));
       }
@@ -949,7 +1386,7 @@ service cloud.firestore {
         allow read: if isDelegate(cid) || isTeacher(cid);
         allow create: if isStaff(cid)
           && request.resource.data.keys().hasOnly(['action', 'target', 'channel', 'detail', 'by', 'at'])
-          && request.resource.data.action in ['delete', 'pin', 'unpin', 'mute', 'unmute', 'kick', 'role', 'slow', 'filter', 'welcome', 'acting']
+          && request.resource.data.action in ['delete', 'pin', 'unpin', 'mute', 'unmute', 'kick', 'role', 'slow', 'filter', 'welcome', 'acting', 'xp']
           && request.resource.data.by == uid() && request.resource.data.at == request.time
           && str(request.resource.data.target, 0, 128) && str(request.resource.data.channel, 0, 40) && str(request.resource.data.detail, 0, 200);
         // a message pinned / unpinned again rewrites its pin record (a deletion record is never rewritten)
@@ -974,7 +1411,8 @@ service cloud.firestore {
         allow create: if isActiveMember(cid)
           && request.resource.data.keys().hasOnly(['by', 'epoch', 'iv', 'ciphertext', 'created_at'])
           && request.resource.data.by == uid() && request.resource.data.created_at == request.time
-          && sealed(request.resource.data, 80000);
+          && sealed(request.resource.data, 80000)
+          && countedPost('stickers/' + stid);
         allow update: if false;
         allow delete: if isActiveMember(cid) && (resource.data.by == uid() || isStaff(cid));
       }
@@ -989,19 +1427,20 @@ service cloud.firestore {
       match /proposals/{pid} {
         function votePath() { return /databases/$(database)/documents/classes/$(cid)/proposals/$(pid)/votes/$(uid()); }
         function field(v) { return {'1': 'yes', '-1': 'no', '0': 'abstain'}[string(v)]; }
-        function total(d) { return d.yes + d.no + d.abstain; }
         function tallyUpdate() {
           let b = resource.data;
           let a = request.resource.data;
           let nv = getAfter(votePath()).data.value;
+          // Each counter is checked on its own: +1 for the new choice, -1 for the previous one (vote changed),
+          // unchanged for the rest (otherwise one voter could move other people's votes between counters).
+          let ov = exists(votePath()) ? get(votePath()).data.value : null;
           return isStudent(cid) && b.status == 'open' && b.deadline > request.time
             && onlyChanged(['yes', 'no', 'abstain'])
-            && existsAfter(votePath())
-            && a[field(nv)] == b[field(nv)] + 1
-            && ((!exists(votePath()) && total(a) == total(b) + 1)
-                || (exists(votePath()) && get(votePath()).data.value != nv
-                    && a[field(get(votePath()).data.value)] == b[field(get(votePath()).data.value)] - 1
-                    && total(a) == total(b)));
+            && existsAfter(votePath()) && nv != ov
+            && a.yes == b.yes + (nv == 1 ? 1 : 0) - (ov == 1 ? 1 : 0)
+            && a.no == b.no + (nv == -1 ? 1 : 0) - (ov == -1 ? 1 : 0)
+            && a.abstain == b.abstain + (nv == 0 ? 1 : 0) - (ov == 0 ? 1 : 0)
+            && a.yes >= 0 && a.no >= 0 && a.abstain >= 0;
         }
 
         allow read: if isActiveMember(cid);

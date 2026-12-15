@@ -5,9 +5,10 @@ import { sub, plain, userRef } from './fb.js';
 import { state, on, emit, isTeacher, isDelegate } from './state.js';
 import { encryptJSON, decryptJSON } from './crypto.js';
 import { currentKey } from './keyring.js';
-import { h, icon, avatar, modal, toast, toastError, busy, GIF_RE } from './ui.js';
+import { h, icon, avatar, modal, popupTurn, toast, toastError, busy, GIF_RE } from './ui.js';
 import { GIPHY_API_KEY } from './config.js';
-import { badWord, checkImage } from './modbot.js';
+import { maskBad } from './modbot.js';
+import { mustPass, mediaOk, reportChip, reportToDelegatesAbout } from './guard.js';
 import { cleanLooks, looksEditor, profileBanner, songLine, moodLine, openIdCard } from './looks.js';
 
 const BIO_MAX = 160;
@@ -180,8 +181,8 @@ export function openProfileEditor() {
     fileInput.value = '';
     if (!f) return;
     try {
-      const verdict = await checkImage(f);
-      if (!verdict.ok) throw new Error(`🤖 Photo refusée par la modération automatique (${verdict.reason}).`);
+      // 🤖 Checked for nudity on this device (refused, or « Réessayer » if the check couldn't run).
+      if (!(await mediaOk(f))) return;
       photo = await photoFrom(f); gif = ''; renderPreview();
     } catch (err) { toastError(err); }
   } });
@@ -261,7 +262,11 @@ export function openProfileEditor() {
       { label: 'Enregistrer', variant: 'btn-primary', onClick: async () => {
         const name = displayName.value.trim();
         if (!name) throw new Error('Le pseudo affiché ne peut pas être vide');
-        if (badWord(`${name} ${bio.value} ${status.value}`)) throw new Error('🤖 Ton pseudo, ton statut ou ta bio contient un mot inapproprié.');
+        // 🤖 Each field on its own, so the bot can say which one is the problem. Only the fields that changed: saving
+        // a new photo must not ask again about a bio that was already there.
+        const fields = [['Pseudo affiché', name, me.display_name], ['Statut', status.value.trim(), current.status], ['Bio', bio.value.trim(), current.bio],
+          ['Son du moment', looks.value().song, current.song]];
+        for (const [label, value, before] of fields) if (value !== String(before || '').trim()) await mustPass(value, { label });
         const jobs = [];
         if (name !== me.display_name) jobs.push(updateDoc(userRef(me.id), { display_name: name }));
         const birthday = bday.value();
@@ -307,13 +312,15 @@ export function showProfile(m) {
         h('b.pv-name', m.display_name),
         h('small.muted', '@' + m.username),
         rn && (isNamesStaff() || m.id === state.me.id) ? h('p.pv-real', icon('users'), ' ', rn) : null,
-        p.status ? h('p.pv-status', p.status) : null,
+        p.status ? h('p.pv-status', maskBad(p.status)) : null,
         moodLine(p),
         songLine(p),
         p.birthday ? h('p.pv-bday', isBirthday(m.id) ? '🎂 C\'est son anniversaire aujourd\'hui !' : `🎂 ${fmtBirthday(p.birthday)}`) : null,
-        h('p.pv-bio', p.bio || h('span.muted', 'Pas encore de bio.'))))),
+        h('p.pv-bio', maskBad(p.bio) || h('span.muted', 'Pas encore de bio.')),
+        m.id === state.me.id ? null : reportChip(`${p.status || ''}\n${p.bio || ''}`.trim(),
+          () => reportToDelegatesAbout('Profil', m.id, `${p.status || ''} · ${p.bio || ''}`))))),
     actions: [
-      { label: '🆔 Carte spatiale', onClick: () => { openIdCard(m); } },
+      { label: '🆔 Carte d\'identité', onClick: () => { openIdCard(m); } },
       m.id === state.me.id ? { label: 'Modifier', variant: 'btn-primary', onClick: () => { openProfileEditor(); } } : null,
       isNamesStaff() && m.id !== state.me.id ? { label: rn ? 'Modifier le vrai nom' : 'Ajouter le vrai nom', onClick: () => { openRealNameEditor(m); } } : null,
       { label: 'Fermer' },
@@ -368,7 +375,7 @@ async function checkMyBirthday() {
     try { await saveMyBirthday(pending); localStorage.removeItem(PENDING_BDAY); return; } catch { /* ask below */ }
   }
   try { if (localStorage.getItem(skipKey()) === '1') return; } catch { /* ignore */ }
-  setTimeout(askBirthday, 1500);
+  popupTurn(2).then(() => { if (state.cls && state.me) askBirthday(); });
 }
 
 function askBirthday() {
@@ -396,4 +403,5 @@ function askBirthday() {
 export function eraseProfileOps(batch, cid, uid) {
   batch.delete(doc(sub(cid, 'profiles'), uid));
   batch.delete(doc(sub(cid, 'names'), uid));
+  batch.delete(doc(sub(cid, 'stats'), uid));   // XP: allowed in the batch that leaves the class (firestore.rules, stats)
 }

@@ -1,13 +1,14 @@
 {
+  "id": "./",
   "name": "Class Connect",
   "short_name": "Class Connect",
-  "description": "La messagerie chiffrée de ta classe : chat, votes d'emploi du temps et espace délégué.",
+  "description": "La messagerie chiffrée de ta classe : chat, appels, devoirs, votes d'emploi du temps et espace délégué.",
   "lang": "fr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#05030f",
-  "theme_color": "#05030f",
+  "background_color": "#0a0e2a",
+  "theme_color": "#0a0e2a",
   "icons": [
     {
       "src": "img/icon-192.png",
@@ -20,7 +21,7 @@
       "type": "image/png"
     },
     {
-      "src": "img/icon-512.png",
+      "src": "img/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

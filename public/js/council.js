@@ -5,6 +5,7 @@ import { onSnapshot, query, where, doc, setDoc, updateDoc, deleteDoc, serverTime
 import { sub, plain } from './fb.js';
 import { state, on, isTeacher, isDelegate } from './state.js';
 import { generateClassKey, wrapClassKey, unwrapClassKey, encryptJSON, decryptJSON } from './crypto.js';
+import { trustedOnly } from './pins.js';
 import { $, h, icon, avatar, toast, toastError, confirmDialog, busy } from './ui.js';
 import { realName, sortName } from './profiles.js';
 
@@ -35,6 +36,7 @@ const isStaff = () => isTeacher() || isDelegate();
 export function initCouncil() {
   root = $('#panel-council');
   on('members', () => { render(); if (isStaff()) rewrapMissing(); });
+  on('pins', () => { if (isStaff()) rewrapMissing(); });
   on('me', render);
   // Real names arrive (decrypted) after the members: refresh, unless results are being typed.
   on('profiles', () => { if (!root.querySelector('.council-form')?.contains(document.activeElement)) render(); });
@@ -77,11 +79,11 @@ async function wrapFor(key, id, member) {
   return { iv: w.iv, wrapped: w.wrapped, from_public_key: state.me.public_key, to_public_key: member.public_key };
 }
 
-/** Recipients of a record: the student concerned + every teacher and delegate of the class. */
+/** Recipients of a record: the student concerned + every teacher and delegate (not one whose key changed unchecked). */
 async function recipientsKeys(key, id, studentId) {
   const keys = {};
   const student = state.members.get(studentId);
-  for (const m of [student, ...staff()].filter(Boolean)) keys[m.id] = await wrapFor(key, id, m);
+  for (const m of await trustedOnly([student, ...staff()].filter(Boolean))) keys[m.id] = await wrapFor(key, id, m);
   return keys;
 }
 
@@ -97,15 +99,15 @@ async function saveRecord(studentId, payload) {
 }
 
 let rewrapping = false;
-/** A new teacher or delegate (or a student whose keys were reset) gets access to existing records automatically. */
+/** A new teacher or delegate, or a member whose new key was checked (js/pins.js), gets access to existing records. */
 async function rewrapMissing() {
   if (rewrapping || !records.size) return;
   rewrapping = true;
   try {
     for (const [id, rec] of records) {
       if (!rec.key) continue;
-      const needed = [state.members.get(rec.row.student_id), ...staff()].filter(Boolean)
-        .filter((m) => rec.row.keys?.[m.id]?.to_public_key !== m.public_key);
+      const needed = await trustedOnly([state.members.get(rec.row.student_id), ...staff()].filter(Boolean)
+        .filter((m) => rec.row.keys?.[m.id]?.to_public_key !== m.public_key));
       if (!needed.length) continue;
       const keys = { ...rec.row.keys };
       for (const m of needed) keys[m.id] = await wrapFor(rec.key, id, m);

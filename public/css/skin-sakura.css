@@ -1,0 +1,587 @@
+/* ==========================================================================
+   Class Connect - style "Sakura"  (html[data-skin="sakura"])
+   A Japanese dusk: the sky, the setting sun and Mount Fuji are painted on <canvas id="space"> by backdrop.js, with
+   cherry petals falling. The interface is dressed like dark lacquered washi paper: deep plum, a fine paper grain,
+   sakura-pink hairlines and a thin gold line; headings in Playfair Display, text in Zen Maru Gothic.
+   Every rule is scoped under html[data-skin="sakura"]; keyframes are prefixed sakura-.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- tokens */
+html[data-skin="sakura"] {
+  --bg: #1d0b2a;
+  --panel: rgba(40, 14, 46, .76);
+  --panel-2: rgba(58, 21, 62, .66);
+  --border: rgba(255, 190, 215, .22);
+  --border-strong: rgba(255, 190, 215, .42);
+  --text: #fff5fa;
+  --text-2: #ffe4ee;
+  --muted: #f3c6d6;
+  --faint: #dfb2c5;            /* solid (not rgba) so that small print keeps 4.5:1 even over the sun */
+  --accent: #ff78aa;           /* sakura pink */
+  --accent-2: #ffc878;         /* warm gold */
+  --accent-3: #ff8f70;         /* coral */
+  --tint: #ffb3cf;
+  --ink: #1c0822;
+  --ink-2: #3c1442;
+  --ink-solid: #2a0d30;
+  --link: #ffb3cf;
+  --gold: #ffc878;
+  --ok: #7ee0b0;
+  --ko: #ff7d8f;               /* a touch lighter than #ff6b81: error text keeps ~4.5:1 on a panel above the sunset */
+  --radius: 22px;
+  --radius-sm: 14px;
+  --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-skin: 'Zen Maru Gothic', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mine-a: #ff78aa;
+  --mine-b: #ffa98f;
+  --sk-plum-ink: #3a0f26;      /* dark text on pink / gold */
+
+  /* no paper grain: it looked dirty on screen (smooth lacquer instead) */
+  --sk-paper: none;
+  /* five-petal blossom (headings) */
+  --sk-blossom: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 24 24'><defs><path id='p' d='M0-1.4C-2.9-3.1-4.7-6.3-3.5-9.1-2.7-10.8-1.2-11.5 0-10.1 1.2-11.5 2.7-10.8 3.5-9.1 4.7-6.3 2.9-3.1 0-1.4Z'/></defs><g fill='%23ff9cc2'><use href='%23p'/><use href='%23p' transform='rotate(72)'/><use href='%23p' transform='rotate(144)'/><use href='%23p' transform='rotate(216)'/><use href='%23p' transform='rotate(288)'/></g><circle r='2.1' fill='%23ffc878'/></svg>");
+  /* a blossom and two loose petals (corner of cards) */
+  --sk-petals: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><path id='p' d='M0-1.4C-2.9-3.1-4.7-6.3-3.5-9.1-2.7-10.8-1.2-11.5 0-10.1 1.2-11.5 2.7-10.8 3.5-9.1 4.7-6.3 2.9-3.1 0-1.4Z'/></defs><g fill='%23ffb3cf'><g transform='translate(42 21) rotate(16) scale(1.55)'><use href='%23p'/><use href='%23p' transform='rotate(72)'/><use href='%23p' transform='rotate(144)'/><use href='%23p' transform='rotate(216)'/><use href='%23p' transform='rotate(288)'/></g><use href='%23p' transform='translate(13 50) rotate(-128) scale(1.05)'/><use href='%23p' transform='translate(27 60) rotate(-62) scale(.72)'/></g><circle cx='42' cy='21' r='3' fill='%23ffc878'/></svg>");
+  /* a tapered brush stroke, pink to gold */
+  --sk-brush: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 8' preserveAspectRatio='none'><defs><linearGradient id='g' x1='0' x2='1'><stop offset='0' stop-color='%23ff78aa' stop-opacity='.15'/><stop offset='.22' stop-color='%23ff78aa'/><stop offset='.8' stop-color='%23ffb98a'/><stop offset='1' stop-color='%23ffc878' stop-opacity='.35'/></linearGradient></defs><path fill='url(%23g)' d='M2 5.6C20 3.6 46 2.4 74 2.6s38 .9 44-.4c-.3 1.9-2.4 3.4-6.4 3.9C88 7.3 52 6.6 26 6.9 13 7.1 5.4 6.8 2 5.6Z'/></svg>");
+
+  /* surfaces (redefined below for eco and reduced transparency).
+     Contrast, worst case = the surface above the sun's halo: --text ≥ 9:1, --muted ≥ 6.7:1, --faint ≥ 5.5:1 on panels;
+     --muted ≥ 5.8:1, --faint ≥ 4.7:1 on the top-bar chrome. */
+  --sk-sheen: radial-gradient(120% 70% at 0% 0%, rgba(255, 170, 205, .07), transparent 55%);
+  --sk-face: linear-gradient(170deg, rgba(48, 17, 54, .82), rgba(28, 9, 34, .85));
+  --sk-face-dense: linear-gradient(165deg, rgba(54, 19, 60, .95), rgba(30, 10, 36, .96));
+  --sk-card: linear-gradient(160deg, rgba(110, 40, 106, .30), rgba(62, 20, 68, .36));
+  --sk-chrome: rgba(34, 11, 40, .74);
+  --sk-lacquer: linear-gradient(180deg, rgba(50, 17, 56, .9), rgba(22, 6, 26, .94));
+  --sk-gold-line: linear-gradient(90deg, rgba(255, 200, 120, 0), rgba(255, 200, 120, .9) 50%, rgba(255, 200, 120, 0));
+  --sk-blur: blur(18px) saturate(125%);
+  color-scheme: dark;
+}
+
+/* ---------------------------------------------------------------- backdrop (the canvas paints the scene) */
+html[data-skin="sakura"] body,
+html[data-skin="sakura"] body:not(.space-ready),
+html[data-skin="sakura"] body.no-webgl {
+  background-color: #1d0b2a;
+  background-image:
+    radial-gradient(70% 22% at 16% 100%, #2a0e2e 0 70%, transparent 71%),
+    radial-gradient(80% 26% at 84% 100%, #2a0e2e 0 70%, transparent 71%),
+    radial-gradient(95% 32% at 50% 100%, #57204f 0 70%, transparent 71%),
+    radial-gradient(38% 30% at 30% 70%, rgba(255, 231, 184, .5), transparent 70%),
+    linear-gradient(180deg, #190a30 0%, #5f2664 40%, #e2748f 70%, #ffbd88 100%);
+}
+html[data-skin="sakura"] body.doc-page { background-attachment: fixed; }
+html[data-skin="sakura"] #space { display: block; }
+html[data-skin="sakura"] .wallpaper { display: none; }
+html[data-skin="sakura"] .vignette {
+  background:
+    radial-gradient(ellipse 125% 95% at 50% 42%, transparent 58%, rgba(32, 8, 38, .42) 100%),
+    linear-gradient(180deg, rgba(25, 10, 48, .2), transparent 22%);
+}
+
+/* ---------------------------------------------------------------- typography */
+html[data-skin="sakura"] ::selection { background: rgba(255, 120, 170, .42); color: #fff5fa; }
+html[data-skin="sakura"] ::placeholder { color: var(--faint); opacity: 1; }
+html[data-skin="sakura"] .panel-head h2 { font-weight: 700; font-size: 24px; letter-spacing: .005em; line-height: 1.2; text-shadow: 0 1px 14px rgba(255, 120, 170, .22); }
+html[data-skin="sakura"] .panel-head h2::before {
+  content: ''; display: inline-block; width: .8em; height: .8em; margin-right: .42em; vertical-align: -.04em;
+  background: var(--sk-blossom) center / contain no-repeat; filter: drop-shadow(0 0 6px rgba(255, 140, 180, .45));
+}
+html[data-skin="sakura"] .modal-head h3 { font-size: 20px; font-weight: 700; letter-spacing: .005em; }
+html[data-skin="sakura"] .center-card h2,
+html[data-skin="sakura"] .choice-card h3,
+html[data-skin="sakura"] .section-title { font-weight: 700; letter-spacing: .005em; }
+html[data-skin="sakura"] .section-title::after {
+  content: ''; display: block; width: 170px; height: 8px; margin: 10px auto 0;
+  background: var(--sk-brush) center / 100% 100% no-repeat;
+}
+html[data-skin="sakura"] .proposal h3,
+html[data-skin="sakura"] .admin-card h3,
+html[data-skin="sakura"] .hw-head h3,
+html[data-skin="sakura"] .life-title,
+html[data-skin="sakura"] .cf-head h3,
+html[data-skin="sakura"] .lib-head h3,
+html[data-skin="sakura"] .doc-card h2,
+html[data-skin="sakura"] .doc-card h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: .005em; }
+html[data-skin="sakura"] .step-title { font-size: 21px; font-weight: 700; letter-spacing: 0; }
+html[data-skin="sakura"] .step-title span { color: #ff9cc2; }
+html[data-skin="sakura"] .busy-text,
+html[data-skin="sakura"] .study-thinking p { font-style: italic; letter-spacing: .02em; }
+html[data-skin="sakura"] .study-placeholder b { letter-spacing: .02em; }
+html[data-skin="sakura"] .md h2 { color: #ffc2d8; }   /* the base is a lavender #bfb2ff */
+html[data-skin="sakura"] .stage-caption { font-family: var(--font-display); font-style: italic; font-size: 14px; }   /* Zen Maru Gothic has no italic */
+/* small uppercase labels read better in the body font */
+html[data-skin="sakura"] .tt-day,
+html[data-skin="sakura"] .week-tag,
+html[data-skin="sakura"] .stamp { font-family: var(--font-skin); font-weight: 700; }
+/* figures in Playfair: lining, so codes and scores line up */
+html[data-skin="sakura"] .invite-code,
+html[data-skin="sakura"] .code-input,
+html[data-skin="sakura"] .big-score,
+html[data-skin="sakura"] .cc-average span,
+html[data-skin="sakura"] .pomo-time,
+html[data-skin="sakura"] .quiz-score,
+html[data-skin="sakura"] .exam-score,
+html[data-skin="sakura"] .ci-avg,
+html[data-skin="sakura"] .wheel-result { font-variant-numeric: lining-nums tabular-nums; }
+html[data-skin="sakura"] .ev-count,
+html[data-skin="sakura"] .ev-big { font-family: var(--font-display); font-weight: 700; font-variant-numeric: lining-nums; }
+html[data-skin="sakura"] .invite-code { font-weight: 700; letter-spacing: .16em; }
+html[data-skin="sakura"] blockquote { color: var(--text-2); background: rgba(255, 235, 245, .03); border-left-color: rgba(255, 150, 190, .5); }
+html[data-skin="sakura"] .report-notice { color: var(--text-2); }
+
+/* ---------------------------------------------------------------- surfaces: lacquered washi */
+html[data-skin="sakura"] .panel {
+  background: var(--sk-paper), var(--sk-sheen), var(--sk-face);
+  box-shadow: 0 30px 70px -34px rgba(10, 0, 14, .9), inset 0 1px 0 rgba(255, 225, 238, .07);
+  backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+}
+html[data-skin="sakura"] .panel::before {
+  content: ''; position: absolute; top: 0; left: 14%; right: 14%; height: 1px;   /* top: 0, not -1px: not clipped by a scrolling panel */
+  background: var(--sk-gold-line); opacity: .85; pointer-events: none;
+}
+html[data-skin="sakura"] .card {
+  isolation: isolate; border-radius: 18px;
+  background: var(--sk-paper), var(--sk-card);
+  box-shadow: 0 18px 40px -26px rgba(8, 0, 12, .9), inset 0 1px 0 rgba(255, 225, 238, .06);
+}
+html[data-skin="sakura"] .card::before {
+  content: ''; display: block; position: absolute; inset: auto; top: 8px; right: 10px; z-index: -1;
+  width: 56px; height: 56px; border-radius: 0; opacity: .13; pointer-events: none;
+  background: var(--sk-petals) center / contain no-repeat; transition: opacity .4s;
+}
+html[data-skin="sakura"] .card:hover::before { opacity: .2; }
+/* cards inside a panel or a dialog: the panel already blurs the sky, a second blur would only cost frames */
+html[data-skin="sakura"] .panel .card,
+html[data-skin="sakura"] .modal .card { backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-skin="sakura"] .panel .member:hover,
+html[data-skin="sakura"] .panel .life-tile:hover { border-color: rgba(255, 170, 200, .5); }
+/* cards standing on the sky (sign-in, waiting screens, legal pages) and dialogs */
+html[data-skin="sakura"] .auth-card,
+html[data-skin="sakura"] .center-card,
+html[data-skin="sakura"] .choice-card {
+  border-radius: 24px;
+  background: var(--sk-paper), var(--sk-sheen), var(--sk-face);
+  box-shadow: 0 40px 80px -36px rgba(8, 0, 12, .95), inset 0 1px 0 rgba(255, 225, 238, .07);
+}
+html[data-skin="sakura"] .doc-card,
+html[data-skin="sakura"] .modal {
+  border-radius: 22px;
+  background: var(--sk-paper), var(--sk-sheen), var(--sk-face-dense);
+  box-shadow: 0 40px 90px -30px rgba(8, 0, 12, .95), inset 0 1px 0 rgba(255, 225, 238, .07);
+}
+html[data-skin="sakura"] .auth-card::after,
+html[data-skin="sakura"] .center-card::after,
+html[data-skin="sakura"] .choice-card::after,
+html[data-skin="sakura"] .doc-card::after,
+html[data-skin="sakura"] .modal::after {
+  content: ''; position: absolute; top: 0; left: 16%; right: 16%; height: 1px;
+  background: var(--sk-gold-line); opacity: .85; pointer-events: none;
+}
+html[data-skin="sakura"] .modal-backdrop { background: radial-gradient(ellipse at 50% 45%, rgba(58, 18, 62, .42), rgba(16, 4, 20, .72)); }
+html[data-skin="sakura"] .toast {
+  border-radius: 16px;
+  background: var(--sk-paper), linear-gradient(135deg, rgba(58, 20, 64, .97), rgba(34, 11, 40, .97));
+}
+html[data-skin="sakura"] .popover,
+html[data-skin="sakura"] .cookie-banner {
+  border-color: rgba(255, 190, 215, .32); border-radius: 18px;
+  background: var(--sk-paper), var(--sk-face-dense);
+  box-shadow: 0 24px 60px -16px rgba(8, 0, 12, .9), inset 0 1px 0 rgba(255, 200, 120, .16);
+}
+html[data-skin="sakura"] .reaction-pop { background: rgba(42, 14, 48, .97); border-color: rgba(255, 190, 215, .3); }
+html[data-skin="sakura"] .msg-sheet { background: var(--sk-paper), linear-gradient(180deg, rgb(52, 18, 58), rgb(32, 10, 38)); border-color: rgba(255, 190, 215, .3); }
+html[data-skin="sakura"] .sheet-grip { background: rgba(255, 190, 215, .35); }
+html[data-skin="sakura"] .install-banner { background: rgba(40, 13, 46, .95); border-color: rgba(255, 190, 215, .32); }
+/* fixed navy / lavender colours of the base style that the tokens do not reach */
+html[data-skin="sakura"] .bday-card { background: var(--sk-paper), linear-gradient(160deg, rgba(58, 20, 64, .96), rgba(30, 10, 36, .97)); }
+html[data-skin="sakura"] .call-settings { background: rgba(40, 13, 46, .97); border-color: rgba(255, 190, 215, .32); }
+html[data-skin="sakura"] .constellation { background: radial-gradient(ellipse at 50% 40%, #3a1442, #1d0b2a 75%); }
+html[data-skin="sakura"] .meme-canvas { background: #2a0d30; }
+html[data-skin="sakura"] .maint-card { color: var(--text); }
+html[data-skin="sakura"] .maint-card p { color: var(--text-2); }
+html[data-skin="sakura"] .maint-tips { color: var(--muted); }
+html[data-skin="sakura"] .maint-card .maint-foot { color: var(--faint) !important; }   /* the base colour is !important */
+html[data-skin="sakura"] .pm-hero { background: linear-gradient(135deg, rgba(255, 120, 170, .14), rgba(255, 200, 120, .09)); border-color: rgba(255, 190, 215, .3); }
+html[data-skin="sakura"] .pm-hero-ico { background: rgba(255, 120, 170, .2); }
+html[data-skin="sakura"] .pm-hero.dnd { background: rgba(255, 125, 143, .1); border-color: rgba(255, 125, 143, .35); }
+html[data-skin="sakura"] .call-cta.video { color: var(--sk-plum-ink); background: linear-gradient(135deg, #ffc878, #ff9f7a); box-shadow: 0 6px 22px rgba(255, 180, 120, .35); }   /* base: gold to blue */
+html[data-skin="sakura"] .jump-bottom { background: rgba(52, 18, 58, .94); border-color: rgba(255, 190, 215, .38); }
+html[data-skin="sakura"] .jump-bottom b:not(:empty) { color: var(--sk-plum-ink); }
+
+/* ---------------------------------------------------------------- top bar */
+html[data-skin="sakura"] .side-title { font-size: 17px; letter-spacing: .005em; }
+html[data-skin="sakura"] .side-brand .app-logo img { box-shadow: 0 0 0 1px rgba(255, 214, 170, .3), 0 6px 16px -6px rgba(255, 130, 160, .7); }
+html[data-skin="sakura"] .subnav {
+  border: 1px solid rgba(255, 190, 215, .2); border-radius: 16px;
+  background: var(--sk-paper), var(--sk-chrome);
+  box-shadow: inset 0 1px 0 rgba(255, 225, 238, .06), 0 12px 30px -18px rgba(8, 0, 12, .9);
+  backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+}
+html[data-skin="sakura"] body[data-hub-tabs="0"] .subnav { background: none; border-color: transparent; box-shadow: none; }
+html[data-skin="sakura"] .nav-item { border-radius: 12px; }
+html[data-skin="sakura"] .nav-item:hover { background: rgba(255, 235, 245, .06); }
+html[data-skin="sakura"] .nav-item.active {
+  background: linear-gradient(180deg, rgba(255, 120, 170, .26), rgba(255, 120, 170, .12));
+  box-shadow: inset 0 0 0 1px rgba(255, 150, 190, .32);
+}
+html[data-skin="sakura"] .nav-item.active::after {
+  content: ''; position: absolute; left: 12px; right: 12px; bottom: 3px; height: 5px; pointer-events: none;
+  background: var(--sk-brush) center / 100% 100% no-repeat; animation: sakura-brush .5s var(--ease) both;
+}
+/* the chips of the top bar stand on the sky: they get the same lacquer backing as the sub-tabs */
+html[data-skin="sakura"] .top-tools .e2ee-status,
+html[data-skin="sakura"] .top-tools .offline-pill,
+html[data-skin="sakura"] .me-card .icon-btn {
+  backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+}
+html[data-skin="sakura"] .top-tools .e2ee-status { border-radius: 12px; background: linear-gradient(rgba(126, 224, 176, .13), rgba(126, 224, 176, .05)), var(--sk-chrome); }
+html[data-skin="sakura"] .top-tools .e2ee-status.waiting { background: linear-gradient(rgba(255, 200, 120, .13), rgba(255, 200, 120, .05)), var(--sk-chrome); }
+html[data-skin="sakura"] .top-tools .offline-pill { border-radius: 12px; background: linear-gradient(rgba(255, 200, 120, .13), rgba(255, 200, 120, .05)), var(--sk-chrome); }
+html[data-skin="sakura"] .me-card .icon-btn { background: var(--sk-chrome); border-color: rgba(255, 190, 215, .22); }
+html[data-skin="sakura"] .me-card .icon-btn:hover { background: rgba(255, 120, 170, .24); }
+@media (min-width: 821px) {
+  html[data-skin="sakura"] .side-brand {
+    padding: 4px 16px 4px 4px; border: 1px solid rgba(255, 190, 215, .2); border-radius: 16px;
+    background: var(--sk-paper), var(--sk-chrome);
+    backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+  }
+  html[data-skin="sakura"] .side-brand .app-logo img { border-radius: 12px; }
+  html[data-skin="sakura"] .me-btn {
+    border-color: rgba(255, 190, 215, .22); border-radius: 16px;
+    background: var(--sk-paper), var(--sk-chrome);
+    backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+  }
+  html[data-skin="sakura"] .me-btn:hover { border-color: rgba(255, 150, 190, .5); }
+}
+
+/* ---------------------------------------------------------------- the dock: a lacquer bar, the spaces as hanko seals */
+html[data-skin="sakura"] .dock {
+  border: 1px solid rgba(255, 200, 120, .42); border-radius: 24px;
+  background: var(--sk-paper), var(--sk-lacquer);
+  box-shadow: inset 0 1px 0 rgba(255, 220, 170, .22), inset 0 0 0 4px rgba(12, 2, 16, .18), 0 0 0 1px rgba(20, 5, 24, .5), 0 20px 44px -18px rgba(8, 0, 12, .9);
+  backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+}
+html[data-skin="sakura"] .hub { border-radius: 18px; }
+html[data-skin="sakura"] .hub:hover { background: rgba(255, 235, 245, .05); }
+html[data-skin="sakura"] .hub.active { color: #ffc2d8; }
+html[data-skin="sakura"] .hub-label { letter-spacing: .02em; }
+html[data-skin="sakura"] .hub-ico { border-radius: 50%; border: 1.5px solid rgba(255, 196, 160, .5); background: rgba(255, 235, 245, .03); }
+html[data-skin="sakura"] .hub:hover .hub-ico { border-color: rgba(255, 150, 190, .85); background: rgba(255, 120, 170, .1); }
+html[data-skin="sakura"] .hub.active .hub-ico {
+  color: var(--sk-plum-ink); border-color: #ff78aa;
+  background: radial-gradient(circle at 35% 30%, #ffa8c8, #ff78aa 58%, #ec5f95);
+  box-shadow: inset 0 0 0 2px rgba(58, 15, 38, .22), inset 0 1px 0 rgba(255, 255, 255, .35), 0 0 0 3px rgba(255, 120, 170, .16), 0 6px 18px -6px rgba(255, 120, 170, .9);
+  transform: rotate(-6deg) scale(1.04); animation: sakura-stamp .45s var(--spring) both;
+}
+
+/* ---------------------------------------------------------------- controls */
+html[data-skin="sakura"] .btn { border-radius: 14px; letter-spacing: .01em; }
+html[data-skin="sakura"] .btn-sm { border-radius: 11px; }
+html[data-skin="sakura"] .btn-primary {
+  color: var(--sk-plum-ink);
+  background: linear-gradient(135deg, #ff78aa 0%, #ff8fa0 50%, #ffa98f 100%);
+  box-shadow: 0 10px 26px -12px rgba(255, 120, 170, .9), inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -1px 0 rgba(150, 40, 80, .25);
+}
+html[data-skin="sakura"] .btn-primary:hover { box-shadow: 0 14px 34px -10px rgba(255, 120, 170, .95), 0 0 28px rgba(255, 150, 180, .38), inset 0 1px 0 rgba(255, 255, 255, .45); }
+html[data-skin="sakura"] .btn-secondary {
+  color: var(--sk-plum-ink);
+  background: linear-gradient(135deg, #ffc878, #ff8f70);
+  box-shadow: 0 10px 26px -12px rgba(255, 170, 110, .9), inset 0 1px 0 rgba(255, 255, 255, .45);
+}
+html[data-skin="sakura"] .btn-primary.loading::before,
+html[data-skin="sakura"] .btn-secondary.loading::before { border-color: rgba(58, 15, 38, .28); border-top-color: var(--sk-plum-ink); }
+html[data-skin="sakura"] .btn-ghost { background: rgba(58, 20, 62, .5); border-color: rgba(255, 190, 215, .3); color: var(--text-2); }   /* .5: still 5.5:1 when it stands on the pink sky */
+html[data-skin="sakura"] .btn-ghost:hover { background: rgba(255, 120, 170, .16); border-color: rgba(255, 150, 190, .55); }
+html[data-skin="sakura"] .btn-danger { background: rgba(255, 107, 129, .14); border-color: rgba(255, 107, 129, .5); color: #ffb3bf; }
+html[data-skin="sakura"] .btn-danger:hover { background: rgba(255, 107, 129, .26); }
+html[data-skin="sakura"] .icon-btn { border-radius: 50%; }
+html[data-skin="sakura"] .badge {
+  color: var(--sk-plum-ink); background: linear-gradient(135deg, #ff9a7c, #ff78aa);
+  box-shadow: 0 0 0 1.5px rgba(30, 8, 36, .85), 0 0 12px rgba(255, 120, 150, .55);
+}
+html[data-skin="sakura"] .count,
+html[data-skin="sakura"] .guide-num,
+html[data-skin="sakura"] .mm-center { color: var(--sk-plum-ink); }
+html[data-skin="sakura"] .seg,
+html[data-skin="sakura"] .dm-tabs { background: rgba(20, 6, 26, .45); border: 1px solid rgba(255, 190, 215, .16); border-radius: 14px; }
+html[data-skin="sakura"] .seg button { border-radius: 10px; }
+html[data-skin="sakura"] .seg button:hover,
+html[data-skin="sakura"] .dm-tab:hover { color: var(--text); }
+html[data-skin="sakura"] .seg button.active {
+  color: #fff5fa; background: linear-gradient(180deg, rgba(255, 120, 170, .34), rgba(255, 120, 170, .2));
+  box-shadow: inset 0 0 0 1px rgba(255, 150, 190, .45), inset 0 -2px 0 rgba(255, 200, 120, .5);
+}
+html[data-skin="sakura"] .dm-tab { border-radius: 10px; }
+html[data-skin="sakura"] .dm-tab[aria-selected="true"] { color: var(--sk-plum-ink); background: linear-gradient(135deg, #ff78aa, #ffa98f); box-shadow: 0 6px 18px -8px rgba(255, 120, 170, .8); }
+html[data-skin="sakura"] .big-icon {
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, #ffb6cf, #ff78aa 55%, #e0588f);
+  box-shadow: 0 0 0 1px rgba(255, 200, 120, .5), 0 0 0 6px rgba(255, 120, 170, .12), 0 14px 34px -10px rgba(255, 120, 170, .8);
+}
+html[data-skin="sakura"] .big-icon .ico { color: var(--sk-plum-ink); }
+html[data-skin="sakura"] .subject-chip.active {
+  color: #fff5fa; background: linear-gradient(135deg, rgba(255, 120, 170, .42), rgba(255, 169, 143, .26));
+  border-color: rgba(255, 150, 190, .6); box-shadow: 0 0 18px -6px rgba(255, 120, 170, .8);
+}
+html[data-skin="sakura"] .subject-chip.active b { color: #fff5fa; background: rgba(58, 15, 38, .4); }   /* pink count on pink: 2.7:1 before */
+/* form fields (labelled fields only, so the composer and other bare inputs keep their own look): dark plum, pink focus */
+html[data-skin="sakura"] .field :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]), textarea, select) {
+  background: rgba(24, 7, 30, .62); border-color: rgba(255, 190, 215, .24);
+  box-shadow: inset 0 1px 3px rgba(8, 0, 12, .35);
+}
+html[data-skin="sakura"] .field :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]), textarea, select):focus {
+  background: rgba(30, 8, 36, .8); border-color: #ff78aa;
+  box-shadow: 0 0 0 3px rgba(255, 120, 170, .22), 0 0 22px -8px rgba(255, 120, 170, .6), inset 0 1px 3px rgba(8, 0, 12, .35);
+}
+
+/* ---------------------------------------------------------------- chat */
+html[data-skin="sakura"] .channel-tab {
+  padding: 7px 14px; border-radius: 12px;
+  background: rgba(255, 235, 245, .06);
+}
+html[data-skin="sakura"] .channel-tab:hover {
+  color: #fff5fa; border-color: var(--border-strong);
+  background: rgba(255, 235, 245, .11);
+}
+html[data-skin="sakura"] .channel-tab.active {
+  color: var(--sk-plum-ink); border-color: rgba(255, 214, 170, .7);
+  background: linear-gradient(180deg, #ffeef4, #ffd3e2);
+  box-shadow: 0 6px 16px -8px rgba(255, 120, 170, .8), inset 0 -2px 0 rgba(255, 200, 120, .55);
+}
+html[data-skin="sakura"] .day-sep { font-family: var(--font-display); font-style: italic; font-weight: 600; font-size: 13px; letter-spacing: .02em; text-transform: none; color: var(--muted); }
+html[data-skin="sakura"] .day-sep::before,
+html[data-skin="sakura"] .day-sep::after { background: linear-gradient(90deg, transparent, rgba(255, 190, 215, .35), transparent); }
+html[data-skin="sakura"] .bubble { background: rgba(255, 235, 245, .10); border-color: rgba(255, 190, 215, .24); }
+html[data-skin="sakura"] .bubble a { color: var(--link); }
+html[data-skin="sakura"] .msg.mine .bubble { color: var(--sk-plum-ink); border-color: rgba(255, 226, 210, .5); }
+html[data-skin="sakura"] .msg.mine .bubble a { color: var(--sk-plum-ink); text-decoration: underline; text-underline-offset: 2px; }
+html[data-skin="sakura"] .msg.mine .reply-quote { background: rgba(58, 15, 38, .12); border-left-color: rgba(58, 15, 38, .7); }
+html[data-skin="sakura"] .msg.mine .reply-quote b { color: var(--sk-plum-ink); }
+html[data-skin="sakura"] .msg.mine .bubble .decrypting,
+html[data-skin="sakura"] .msg.mine .bubble .locked-text,
+html[data-skin="sakura"] .msg.mine .msg-flags,
+html[data-skin="sakura"] .msg.mine .fwd-tag,
+html[data-skin="sakura"] .msg.mine .eph-tag,
+html[data-skin="sakura"] .msg.mine .poll-foot,
+html[data-skin="sakura"] .msg.mine .translation small { color: rgba(58, 15, 38, .8); }
+html[data-skin="sakura"] .msg.mine .translation { border-left-color: rgba(58, 15, 38, .6); background: rgba(58, 15, 38, .08); }
+html[data-skin="sakura"] .msg.mine .poll-opt { color: #fff5fa; background: rgba(58, 15, 38, .55); border-color: rgba(58, 15, 38, .35); }
+html[data-skin="sakura"] .msg.mine .poll-opt.mine { border-color: #ffc878; }
+html[data-skin="sakura"] .msg.mine .voice-speed { color: #fff5fa; background: rgba(58, 15, 38, .55); border-color: rgba(58, 15, 38, .4); }   /* 3.9:1 before */
+html[data-skin="sakura"] .msg.mine .media { background: rgba(42, 10, 30, .6); }   /* keeps the « locked » caption readable on pink */
+html[data-skin="sakura"] .msg.mine .voice-track,
+html[data-skin="sakura"] .msg.mine .upload-bar { background: rgba(58, 15, 38, .22); }
+html[data-skin="sakura"] .msg.mine .voice-track i,
+html[data-skin="sakura"] .msg.mine .upload-bar i { background: var(--sk-plum-ink); }
+html[data-skin="sakura"] .voice-play { background: #fff5fa; }
+html[data-skin="sakura"] .play-ico { border-left-color: var(--sk-plum-ink); }
+html[data-skin="sakura"] .voice-msg.playing .play-ico { background: linear-gradient(90deg, #3a0f26 0 4px, transparent 4px 8px, #3a0f26 8px 12px); }
+html[data-skin="sakura"] .ask-bubble.me { color: var(--sk-plum-ink); background: linear-gradient(135deg, #ff78aa, #ffa98f); }
+html[data-skin="sakura"] .msg::before {
+  background: rgba(255, 120, 170, .2) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ff9cc2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 17 4 12l5-5'/><path d='M20 18v-2a4 4 0 0 0-4-4H4'/></svg>") center / 16px no-repeat;
+}
+html[data-skin="sakura"] .reaction { background: rgba(255, 235, 245, .07); }
+html[data-skin="sakura"] .reaction:hover { background: rgba(255, 235, 245, .13); }
+html[data-skin="sakura"] .reaction.mine { background: rgba(255, 120, 170, .18); border-color: rgba(255, 120, 170, .55); }
+html[data-skin="sakura"] .reaction.mine b { color: #ffb3cf; }
+html[data-skin="sakura"] .composer {
+  border-radius: 20px; border-color: rgba(255, 190, 215, .24);
+  background: var(--sk-paper), linear-gradient(180deg, rgba(26, 8, 32, .66), rgba(18, 5, 24, .74));
+  box-shadow: inset 0 1px 0 rgba(255, 200, 120, .12), inset 0 0 0 1px rgba(0, 0, 0, .15);
+}
+html[data-skin="sakura"] .composer:focus-within {
+  border-color: rgba(255, 120, 170, .7);
+  box-shadow: 0 0 0 3px rgba(255, 120, 170, .18), 0 0 30px -10px rgba(255, 120, 170, .6), inset 0 1px 0 rgba(255, 200, 120, .12);
+}
+html[data-skin="sakura"] .send-btn {
+  border-radius: 50%; color: var(--sk-plum-ink);
+  background: radial-gradient(circle at 35% 28%, #ffb0cb, #ff78aa 55%, #ff9a8a);
+  box-shadow: 0 8px 20px -6px rgba(255, 120, 170, .85), inset 0 1px 0 rgba(255, 255, 255, .4);
+}
+html[data-skin="sakura"] .send-btn:hover { box-shadow: 0 10px 28px -4px rgba(255, 120, 170, .85), 0 0 22px rgba(255, 200, 120, .35), inset 0 1px 0 rgba(255, 255, 255, .4); }
+
+/* ---------------------------------------------------------------- agenda & class */
+html[data-skin="sakura"] .tt-day { letter-spacing: .1em; border-radius: 12px; background: rgba(255, 235, 245, .05); box-shadow: inset 0 0 0 1px rgba(255, 190, 215, .12); }
+html[data-skin="sakura"] .tt-day.today {
+  color: #fff5fa; background: linear-gradient(160deg, rgba(255, 120, 170, .42), rgba(255, 169, 143, .22));
+  box-shadow: inset 0 0 0 1px rgba(255, 150, 190, .5), inset 0 -2px 0 #ffc878, 0 8px 22px -10px rgba(255, 120, 170, .9);
+}
+html[data-skin="sakura"] .tt-head { background: linear-gradient(rgba(38, 13, 44, .96) 72%, transparent); }
+html[data-skin="sakura"] .tt-col { border-radius: 14px; }
+html[data-skin="sakura"] .slot { border-radius: 12px; text-shadow: 0 1px 2px rgba(30, 6, 34, .45); }
+html[data-skin="sakura"] .cal-day.today { border-color: #ff78aa; box-shadow: 0 0 16px -6px #ff78aa, inset 0 -2px 0 rgba(255, 200, 120, .6); }
+html[data-skin="sakura"] .vote-btn { border-radius: 12px; }
+html[data-skin="sakura"] .stamp { border-radius: 6px; box-shadow: inset 0 0 0 1px currentColor; }   /* a double line, like a hanko */
+html[data-skin="sakura"] .stamp.ok { box-shadow: inset 0 0 0 1px currentColor, 0 0 16px -4px var(--ok); }
+
+/* ---------------------------------------------------------------- sign-in: an evening garden */
+html[data-skin="sakura"] .hero .app-logo { isolation: isolate; margin-bottom: 22px; }
+html[data-skin="sakura"] .hero .app-logo::before {   /* a paper lantern glow */
+  content: ''; position: absolute; inset: -36%; z-index: -1; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 214, 160, .55) 0%, rgba(255, 140, 180, .28) 38%, rgba(255, 120, 170, 0) 70%);
+  animation: sakura-lantern 5.5s ease-in-out infinite alternate;
+}
+html[data-skin="sakura"] .hero .app-logo img { box-shadow: 0 0 0 1px rgba(255, 214, 170, .35), 0 16px 36px -12px rgba(255, 130, 150, .7); }
+html[data-skin="sakura"] .brand { font-weight: 700; letter-spacing: -.01em; color: #fff5fa; text-shadow: 0 2px 30px rgba(255, 120, 170, .35); }
+html[data-skin="sakura"] .brand span:first-child { font-style: italic; font-weight: 600; color: #ffc2d8; }
+html[data-skin="sakura"] .hero .brand::after {   /* a vermilion hanko seal: 桜 (decorative: empty alt text; the first value is for browsers without it) */
+  content: '\685C'; content: '\685C' / '';
+  display: inline-grid; place-items: center; width: 1.55em; height: 1.55em; margin-left: .55em; vertical-align: middle;
+  font: 700 .34em/1 'Yu Mincho', 'Hiragino Mincho ProN', 'Noto Serif JP', 'Zen Maru Gothic', serif; font-style: normal; letter-spacing: 0;
+  color: #fff5fa; text-shadow: none; background: #c8325e; border-radius: .22em; transform: rotate(-5deg);
+  box-shadow: inset 0 0 0 .09em rgba(255, 236, 242, .55), 0 6px 18px -6px rgba(200, 50, 94, .8);
+}
+html[data-skin="sakura"] .tagline { font-family: var(--font-display); font-style: italic; font-weight: 600; font-size: 22px; color: #ffe4ee; margin: 12px 0 24px; }
+html[data-skin="sakura"] .tagline::before {
+  content: ''; display: block; width: 150px; height: 8px; margin: 0 0 14px;
+  background: var(--sk-brush) center / 100% 100% no-repeat;
+}
+html[data-skin="sakura"] .features { gap: 14px; }
+html[data-skin="sakura"] .features li { color: var(--text-2); font-size: 15.5px; }
+html[data-skin="sakura"] .features .ico {   /* small round pink seals */
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffb0cb, #ff78aa 58%, #e0578e);
+  box-shadow: 0 0 0 1px rgba(255, 200, 120, .45), 0 0 0 4px rgba(255, 120, 170, .12), 0 8px 18px -8px rgba(255, 120, 170, .9);
+}
+html[data-skin="sakura"] .features .ico::after { inset: 9px; background: var(--sk-plum-ink); }
+html[data-skin="sakura"] .auth-card { padding-bottom: 26px; }
+@media (min-width: 961px) {
+  html[data-skin="sakura"] .hero {   /* a hanging scroll, so the words stay readable over the setting sun */
+    position: relative; padding: 34px 38px 36px; border-radius: 28px;
+    border: 1px solid rgba(255, 190, 215, .2);
+    background: var(--sk-paper), var(--sk-sheen), var(--sk-face);
+    box-shadow: 0 40px 80px -40px rgba(10, 0, 14, .9), inset 0 1px 0 rgba(255, 225, 238, .06);
+    backdrop-filter: blur(14px) saturate(120%); -webkit-backdrop-filter: blur(14px) saturate(120%);
+  }
+  html[data-skin="sakura"] .hero::before {
+    content: ''; position: absolute; top: 0; left: 12%; right: 12%; height: 1px;
+    background: var(--sk-gold-line); opacity: .85; pointer-events: none;
+  }
+}
+@media (max-width: 960px) {
+  html[data-skin="sakura"] .hero .app-logo { margin: 0 auto 18px; }
+  html[data-skin="sakura"] .hero :is(.brand, .tagline) { text-shadow: 0 1px 3px rgba(30, 6, 34, .6), 0 2px 22px rgba(30, 6, 34, .55); }
+  html[data-skin="sakura"] .tagline { font-size: 19px; margin-bottom: 0; }
+  html[data-skin="sakura"] .tagline::before { margin: 0 auto 12px; width: 130px; }
+  /* the legal links leave the bottom of the screen and float on the sky: a small lacquer tag behind them */
+  html[data-skin="sakura"] .legal-footer { padding: 7px 16px; border-radius: 999px; background: rgba(34, 11, 40, .74); border: 1px solid rgba(255, 190, 215, .16); }
+}
+html[data-skin="sakura"] .legal-footer a { text-shadow: 0 1px 8px rgba(30, 6, 34, .8); }
+
+/* ---------------------------------------------------------------- pages whose words stand directly on the sky */
+html[data-skin="sakura"] .class-choice > .section-title { text-shadow: 0 2px 4px rgba(30, 6, 34, .55), 0 4px 30px rgba(30, 6, 34, .7); }
+html[data-skin="sakura"] .class-choice > .journey,
+html[data-skin="sakura"] .class-choice > .journey-note {
+  padding: 8px 16px; border: 1px solid rgba(255, 190, 215, .16); border-radius: 16px;
+  background: rgba(34, 11, 40, .7); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+html[data-skin="sakura"] .class-choice > .journey { border-radius: 999px; }
+html[data-skin="sakura"] .class-choice > .form-error { text-shadow: 0 1px 6px rgba(30, 6, 34, .9); }
+html[data-skin="sakura"] .lost > div {   /* 404: the message on a washi card, not on the bright sky */
+  padding: 26px clamp(18px, 5vw, 40px) 32px; border: 1px solid rgba(255, 190, 215, .2); border-radius: 28px;
+  background: var(--sk-paper), var(--sk-sheen), var(--sk-face);
+  box-shadow: 0 40px 80px -40px rgba(10, 0, 14, .9), inset 0 1px 0 rgba(255, 225, 238, .06);
+  backdrop-filter: var(--sk-blur); -webkit-backdrop-filter: var(--sk-blur);
+}
+
+/* ---------------------------------------------------------------- the call screen stays dark, just warmer */
+html[data-skin="sakura"] .call-screen { background: radial-gradient(120% 90% at 50% 20%, #3d1342 0%, #1a0620 55%, #0d0310 100%); }
+
+/* ---------------------------------------------------------------- scrollbars */
+html[data-skin="sakura"] * { scrollbar-color: rgba(255, 150, 190, .4) transparent; }
+html[data-skin="sakura"] ::-webkit-scrollbar-thumb { background: rgba(255, 150, 190, .36); border-radius: 8px; }
+html[data-skin="sakura"] ::-webkit-scrollbar-thumb:hover { background: rgba(255, 150, 190, .55); }
+
+/* ---------------------------------------------------------------- phones (same breakpoint as shell.css) */
+@media (max-width: 820px) {
+  html[data-skin="sakura"] .panel-head h2 { font-size: 19px; }
+  html[data-skin="sakura"] .dock { border-radius: 20px 20px 0 0; border-bottom-width: 0; box-shadow: inset 0 1px 0 rgba(255, 220, 170, .22), 0 -10px 30px -16px rgba(8, 0, 12, .9); }
+  html[data-skin="sakura"] .nav-item.active::after { left: 9px; right: 9px; bottom: 2px; }
+  html[data-skin="sakura"] .card::before { width: 46px; height: 46px; }
+  /* a space with a single page: its name stands alone, underlined by the brush, without the capsule (eco included) */
+  html[data-skin="sakura"] :is(body, body.eco)[data-hub-tabs="1"] .subnav {
+    background: none; border-color: transparent; box-shadow: none;
+    backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  }
+  html[data-skin="sakura"] body[data-hub-tabs="1"] .subnav .nav-item { text-shadow: 0 1px 10px rgba(30, 6, 34, .7); }
+}
+
+/* ---------------------------------------------------------------- economy mode: opaque lacquer, no blur, no decoration in motion */
+html[data-skin="sakura"] body.eco {
+  --sk-paper: none;
+  --sk-face: linear-gradient(170deg, rgba(50, 18, 56, .95), rgba(30, 10, 36, .96));
+  --sk-face-dense: linear-gradient(165deg, rgb(52, 18, 58), rgb(30, 10, 36));
+  --sk-card: linear-gradient(160deg, rgba(110, 40, 106, .26), rgba(62, 20, 68, .3));
+  --sk-chrome: rgba(34, 11, 40, .94);
+  --sk-lacquer: linear-gradient(180deg, rgb(48, 16, 54), rgb(24, 7, 28));
+}
+html[data-skin="sakura"] body.eco .panel { box-shadow: 0 16px 34px -24px rgba(8, 0, 12, .9); }
+html[data-skin="sakura"] body.eco .composer { background: rgba(22, 7, 28, .9); }
+html[data-skin="sakura"] body.eco .modal-backdrop { background: rgba(16, 4, 20, .8); }
+html[data-skin="sakura"] body.eco .hero .app-logo::before,
+html[data-skin="sakura"] body.eco .nav-item.active::after,
+html[data-skin="sakura"] body.eco .hub.active .hub-ico { animation: none; }
+
+/* ---------------------------------------------------------------- fewer animations (setting) and reduced motion */
+html[data-skin="sakura"] body.calm .hero .app-logo::before,
+html[data-skin="sakura"] body.calm .nav-item.active::after,
+html[data-skin="sakura"] body.calm .hub.active .hub-ico { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="sakura"] .hero .app-logo::before,
+  html[data-skin="sakura"] .nav-item.active::after,
+  html[data-skin="sakura"] .hub.active .hub-ico { animation: none; }
+  html[data-skin="sakura"] .hero .app-logo::before { opacity: .85; }
+}
+
+/* ---------------------------------------------------------------- reduced transparency: solid deep plum */
+@media (prefers-reduced-transparency: reduce) {
+  html[data-skin="sakura"] :is(body, body.eco) {   /* :is(…, body.eco) so these values also beat the eco ones */
+    --sk-paper: none;
+    --sk-sheen: linear-gradient(transparent, transparent);
+    --sk-face: linear-gradient(170deg, #321238, #1e0924);
+    --sk-face-dense: linear-gradient(165deg, #321238, #1e0924);
+    --sk-card: linear-gradient(160deg, #47184c, #3a1240);
+    --sk-chrome: #2a0d30;
+    --sk-lacquer: linear-gradient(180deg, #34123a, #1c0821);
+  }
+  html[data-skin="sakura"] .panel,
+  html[data-skin="sakura"] .card,
+  html[data-skin="sakura"] .hero,
+  html[data-skin="sakura"] .lost > div,
+  html[data-skin="sakura"] .subnav,
+  html[data-skin="sakura"] .side-brand,
+  html[data-skin="sakura"] .me-btn,
+  html[data-skin="sakura"] .top-tools .e2ee-status,
+  html[data-skin="sakura"] .top-tools .offline-pill,
+  html[data-skin="sakura"] .me-card .icon-btn,
+  html[data-skin="sakura"] .class-choice > .journey,
+  html[data-skin="sakura"] .class-choice > .journey-note,
+  html[data-skin="sakura"] .dock,
+  html[data-skin="sakura"] .modal-backdrop,
+  html[data-skin="sakura"] .install-banner,
+  html[data-skin="sakura"] .jump-bottom { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  html[data-skin="sakura"] .bubble { background: #452447; }
+  html[data-skin="sakura"] :is(body, body.eco) .composer { background: #1c0822; }
+  html[data-skin="sakura"] :is(body, body.eco) .modal-backdrop { background: rgba(16, 4, 20, .92); }
+  html[data-skin="sakura"] .reaction-pop,
+  html[data-skin="sakura"] .install-banner,
+  html[data-skin="sakura"] .jump-bottom,
+  html[data-skin="sakura"] .call-settings,
+  html[data-skin="sakura"] .class-choice > .journey,
+  html[data-skin="sakura"] .class-choice > .journey-note { background: #2a0d30; }
+  html[data-skin="sakura"] .vignette { background: none; }
+}
+@media (prefers-reduced-transparency: reduce) and (max-width: 960px) {
+  html[data-skin="sakura"] .legal-footer { background: #2a0d30; }
+}
+
+/* ---------------------------------------------------------------- keyframes */
+@keyframes sakura-lantern { from { opacity: .7; transform: scale(.94); } to { opacity: 1; transform: scale(1.06); } }
+@keyframes sakura-brush { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes sakura-stamp {
+  0% { transform: rotate(-16deg) scale(1.3); }
+  60% { transform: rotate(-4deg) scale(.96); }
+  100% { transform: rotate(-6deg) scale(1.04); }
+}

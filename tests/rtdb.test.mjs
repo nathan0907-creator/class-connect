@@ -4,7 +4,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { ref, get, set } from 'firebase/database';
+import { ref, get, set, update } from 'firebase/database';
 
 const root = path.resolve(import.meta.dirname, '..');
 const CID = 'AbCdEfGhIjKlMnOpQrSt';   // same shape as a Firestore class id (20 letters/digits)
@@ -18,7 +18,43 @@ before(async () => {
   });
 });
 after(async () => { await env?.cleanup(); });
-beforeEach(async () => { await env.clearDatabase(); });
+beforeEach(async () => {
+  await env.clearDatabase();
+  // Liste tenue par le serveur de notifications (server/members.mjs).
+  await env.withSecurityRulesDisabled((ctx) => set(ref(ctx.database(), `members/${CID}`), { alice: 'student', bob: 'delegate', prof: 'teacher' }));
+});
+
+test('un compte d\'une autre classe (ou exclu) ne voit rien et n\'écrit rien', async () => {
+  const eve = as('eve');
+  for (const p of [`presence/${CID}`, `typing/${CID}/messages`, `typing/${CID}/announcements`, `boards/${CID}`, `boards/${CID}/strokes`]) await assertFails(get(ref(eve, p)));
+  await assertFails(set(ref(eve, `presence/${CID}/eve`), true));
+  await assertFails(set(ref(eve, `typing/${CID}/messages/eve`), Date.now()));
+  await assertFails(set(ref(eve, `boards/${CID}/cleared_at`), Date.now()));
+  await assertFails(set(ref(eve, `boards/${CID}/strokes/s1`), { by: 'eve', e: 1, iv: 'I'.repeat(16), ct: 'C'.repeat(100), t: Date.now() }));
+  // témoin : un membre y a accès
+  for (const p of [`presence/${CID}`, `typing/${CID}/messages`, `boards/${CID}`]) await assertSucceeds(get(ref(as('alice'), p)));
+});
+
+test('la liste des membres n\'est ni lisible ni modifiable depuis le site', async () => {
+  for (const who of ['alice', 'bob', 'prof', 'eve']) {
+    await assertFails(get(ref(as(who), `members/${CID}`)));
+    await assertFails(set(ref(as(who), `members/${CID}/${who}`), 'teacher'));
+  }
+});
+
+test('« … écrit » dans la salle des profs : profs seulement, et l\'inverse pour le canal des élèves', async () => {
+  await assertSucceeds(get(ref(as('prof'), `typing/${CID}/staff_messages`)));
+  await assertFails(get(ref(as('alice'), `typing/${CID}/staff_messages`)));
+  await assertFails(set(ref(as('bob'), `typing/${CID}/staff_messages/bob`), Date.now()));
+  await assertFails(get(ref(as('prof'), `typing/${CID}/messages`)));
+  await assertSucceeds(get(ref(as('prof'), `typing/${CID}/mixed_messages`)));
+});
+
+test('après son départ, un membre peut encore retirer sa propre présence', async () => {
+  await assertSucceeds(set(ref(as('alice'), `presence/${CID}/alice`), true));
+  await env.withSecurityRulesDisabled((ctx) => set(ref(ctx.database(), `members/${CID}/alice`), null));
+  await assertSucceeds(set(ref(as('alice'), `presence/${CID}/alice`), null));
+});
 
 test('un visiteur non connecté ne voit ni qui est en ligne ni qui écrit', async () => {
   const db = env.unauthenticatedContext().database();
@@ -55,6 +91,19 @@ test('tableau blanc : traits signés de leur auteur, jamais modifiés ni au form
   await assertFails(set(ref(as('alice'), `boards/${CID}/strokes/s4`), { ...s, pub: 'spam' }));
   await assertSucceeds(set(ref(as('bob'), `boards/${CID}/cleared_at`), Date.now()));
   await assertFails(get(ref(env.unauthenticatedContext().database(), `boards/${CID}`)));
+});
+
+test('tableau effacé : seuls les traits d\'avant sont supprimés, et l\'effacement ne revient pas en arrière', async () => {
+  const s = (t) => ({ by: 'alice', e: 1, iv: 'I'.repeat(16), ct: 'C'.repeat(100), t });
+  const t0 = Date.now();
+  await assertSucceeds(set(ref(as('alice'), `boards/${CID}/strokes/s1`), s(t0 - 5000)));
+  await assertFails(set(ref(as('bob'), `boards/${CID}/strokes/s1`), null));             // tableau pas encore effacé
+  await assertSucceeds(set(ref(as('bob'), `boards/${CID}/cleared_at`), t0 - 1000));
+  await assertSucceeds(set(ref(as('alice'), `boards/${CID}/strokes/s2`), s(t0)));
+  await assertSucceeds(update(ref(as('bob'), `boards/${CID}/strokes`), { s1: null }));
+  await assertFails(set(ref(as('bob'), `boards/${CID}/strokes/s2`), null));             // dessiné après
+  await assertFails(set(ref(as('bob'), `boards/${CID}/cleared_at`), 0));
+  await assertFails(set(ref(as('bob'), `boards/${CID}/cleared_at`), null));
 });
 
 test('pas de classes ni de canaux inventés (remplissage de la base)', async () => {

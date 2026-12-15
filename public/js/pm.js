@@ -5,13 +5,17 @@ import {
   onSnapshot, query, where, orderBy, limitToLast, setDoc, updateDoc, addDoc, serverTimestamp, arrayUnion, arrayRemove,
 } from 'firebase/firestore';
 import { sub, plain } from './fb.js';
-import { state, on, isTeacher, memberName } from './state.js';
+import { state, on, emit, isTeacher, memberName } from './state.js';
 import { peerKey, encryptJSON, decryptJSON } from './crypto.js';
+import { keyTrusted, keyChanged } from './pins.js';
 import { notify } from './notify.js';
-import { $, $$, h, icon, avatar, toast, toastError, fmtTime, fmtDay, linkify, modal } from './ui.js';
-import { badWord, maskBad } from './modbot.js';
+import {
+  $, $$, h, icon, avatar, toast, toastError, fmtTime, fmtDay, linkify, modal, copyText, msgActionBar, bindMessagePress,
+} from './ui.js';
+import { maskBad } from './modbot.js';
+import { allowText, reportChip } from './guard.js';
 import { reportToDelegates, updateBadge } from './dm.js';
-import { startCall, inCall, dnd, setDnd } from './call.js';
+import { startCall, inCall, dnd, setDnd, groupCall } from './call.js';
 
 let root;
 let pairs = new Map();          // pid -> pair doc
@@ -32,6 +36,7 @@ const seenKey = (pid) => `cc-pm-seen-${state.cls?.id}-${pid}`;
 const getSeen = (pid) => { try { return Number(localStorage.getItem(seenKey(pid)) || 0); } catch { return 0; } };
 const setSeen = (pid, t) => { try { localStorage.setItem(seenKey(pid), String(t)); } catch { /* ignore */ } };
 const online = (id) => !!state.online?.has(id);
+export const isOnline = online;
 const draftKey = (otherId) => `cc-pm-draft-${state.cls?.id}-${pairId(otherId)}`;
 const canPM = () => !!state.me && !isTeacher() && state.me.status === 'active';
 const classmates = () => [...state.members.values()]
@@ -42,6 +47,7 @@ const classmates = () => [...state.members.values()]
 export async function pairKeyFor(otherId) {
   const m = state.members.get(otherId);
   if (!m?.public_key) throw new Error(`${memberName(otherId)} n'a pas encore activé son compte chiffré`);
+  if (!(await keyTrusted(m))) throw new Error(`Le numéro de sécurité de ${memberName(otherId)} a changé : vérifie-le avant de continuer (Classe → Membres → « Empreinte »).`);
   const id = `${pairId(otherId)}|${m.public_key}`;
   if (!keys.has(id)) keys.set(id, await peerKey(state.privateKey, m.public_key, `pm|${state.cls.id}|${pairId(otherId)}`));
   return keys.get(id);
@@ -50,6 +56,9 @@ const blockedState = (otherId) => {
   const b = pairs.get(pairId(otherId))?.blocked || [];
   return b.includes(state.me.id) ? 'me' : b.length ? 'them' : null;
 };
+/** Either one blocked the other (no messages, no calls). */
+export const blockedWith = (otherId) => !!blockedState(otherId);
+export const classmateList = () => classmates();
 
 /** Creates the conversation if needed (calls need it too). Throws when it is blocked. */
 export async function ensurePair(otherId) {
@@ -67,8 +76,8 @@ export async function ensurePair(otherId) {
 }
 
 async function post(otherId, payload) {
-  await ensurePair(otherId);
   const key = await pairKeyFor(otherId);
+  await ensurePair(otherId);
   const enc = await encryptJSON(key, { v: 1, ...payload }, aad(pairId(otherId), state.me.id));
   await addDoc(pmCol(otherId), { user_id: state.me.id, iv: enc.iv, ciphertext: enc.ciphertext, created_at: serverTimestamp() });
   await updateDoc(pairRef(otherId), { last_at: serverTimestamp(), last_by: state.me.id, updated_at: serverTimestamp() });
@@ -84,6 +93,7 @@ export function initPM() {
   on('panel', (name) => { if (name === 'dm') { renderList(); markSeen(); } });
   on('members', () => { renderList(); renderHead(); });
   on('profiles', renderList);
+  on('pins', () => { renderHead(); if (current && isOpen() && lastRows.length && !lastRows.some((r) => r.text != null)) open(current); });
   on('presence', () => { renderList(); renderHead(); });
   document.addEventListener('visibilitychange', markSeen);
   // 📵 Ne pas déranger (this device): incoming calls are declined at once.
@@ -91,8 +101,11 @@ export function initPM() {
   const dndBtn = h('button.pm-dnd', { type: 'button', role: 'switch', onclick: () => { setDnd(!dnd()); paintDnd(); toast(dnd() ? '📵 Ne pas déranger : les appels seront refusés' : '🔔 Tu peux de nouveau recevoir des appels'); } });
   const paintDnd = () => { dndBtn.setAttribute('aria-checked', String(dnd())); dndBtn.replaceChildren(dnd() ? '📵 Ne pas déranger' : '🔔 Appels activés'); hero.classList.toggle('dnd', dnd()); };
   paintDnd();
-  hero.append(dndBtn);
+  const groupBtn = h('button.pm-group', { type: 'button', onclick: () => groupCall() }, icon('users'), h('span', 'Appel de groupe'));
+  hero.append(groupBtn, dndBtn);
   bindComposer();
+  // Long press (phone, tablet) → « Copier »; tap (tablet) → action bar. The container is never replaced.
+  bindMessagePress(root.querySelector('.pm-messages'));
 }
 
 function showTab(tab) {
@@ -177,7 +190,7 @@ function callButtons(m, big = false) {
 function call(otherId, video) {
   if (blockedState(otherId)) return toast('Cette conversation est bloquée', 'error');
   if (inCall()) return toast('Tu es déjà en appel');
-  startCall(otherId, video);
+  startCall([otherId], video);
 }
 
 function renderList() {
@@ -272,6 +285,9 @@ function renderHead() {
     head.after(h('div.pm-blocked', blocked === 'me'
       ? [h('span', `Tu as bloqué ${m.display_name} : ni messages ni appels.`), h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: () => setBlock(m, false) }, 'Débloquer')]
       : h('span', 'Cette conversation n\'est plus disponible.')));
+  } else if (keyChanged(m)) {
+    head.after(h('div.pm-blocked', h('span', `🔐 Le numéro de sécurité de ${m.display_name} a changé (nouveau mot de passe, peut-être). Compare-le avant de lui écrire.`),
+      h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: () => emit('check-key', m.id) }, 'Vérifier')));
   }
 }
 
@@ -304,6 +320,13 @@ function renderMessages(rows) {
     return;
   }
   let lastDay = '';
+  // The bar opened by a tap (tablet) stays open when the list is drawn again (new message, « Vu »).
+  const openId = box.querySelector('.msg.show-actions')?.dataset.id;
+  // Drawn again without a new message (« Vu », list update): whoever scrolled up (e.g. to copy an older message) stays
+  // there. A new message still brings the conversation to the bottom.
+  const lastId = rows[rows.length - 1].id;
+  const stay = box.dataset.last === lastId && box.scrollHeight - box.scrollTop - box.clientHeight > 80;
+  const top = box.scrollTop;
   box.replaceChildren(...rows.flatMap((r) => {
     const out = [];
     const day = fmtDay(r.created_at);
@@ -311,11 +334,19 @@ function renderMessages(rows) {
     if (r.call) { out.push(callLine(r)); return out; }
     const mine = r.user_id === state.me.id;
     const author = state.members.get(r.user_id);
-    out.push(h(`div.msg.dm-msg${mine ? '.mine' : ''}`,
+    const shown = r.text == null ? null : maskBad(r.text);
+    // Copied as displayed (masked words stay masked).
+    const actions = shown == null ? [] : [{ icon: 'copy', label: 'Copier', title: 'Copier le texte', run: () => copyText(shown) }];
+    const el = h(`div.msg.dm-msg${mine ? '.mine' : ''}${openId && r.id === openId ? '.show-actions' : ''}`, { dataset: { id: r.id } },
       h('div.msg-avatar', avatar(author, 30)),
       h('div.msg-body',
         h('div.msg-head', h('b', { style: { color: author?.color } }, memberName(r.user_id)), h('time', fmtTime(r.created_at))),
-        h('div.bubble', r.text == null ? h('span.locked-text', icon('lock'), ' Message illisible') : h('div.text', linkify(maskBad(r.text)))))));
+        h('div.bubble', shown == null ? h('span.locked-text', icon('lock'), ' Message illisible') : h('div.text', linkify(shown))),
+        // 🤖 A threat, a request for photos, masked insults: help card and « Signaler » (to the delegates) for the reader.
+        !mine && r.text ? reportChip(r.text, () => { const m = state.members.get(r.user_id); if (m) report(m); }) : null),
+      actions.length ? msgActionBar(actions) : null);
+    el._actions = actions;
+    out.push(el);
     return out;
   }));
   const last = rows[rows.length - 1];
@@ -323,7 +354,8 @@ function renderMessages(rows) {
   if (last && last.user_id === state.me.id && !last.call) {
     box.append(h('div.pm-seen', theirSeen >= (last.created_at || Infinity) ? `Vu ✓✓ ${fmtTime(theirSeen)}` : 'Envoyé ✓'));
   }
-  box.scrollTop = box.scrollHeight;
+  box.dataset.last = lastId;
+  box.scrollTop = stay ? top : box.scrollHeight;
 }
 
 function bindComposer() {
@@ -332,7 +364,8 @@ function bindComposer() {
   const submit = async () => {
     const text = input.value.trim();
     if (!text || !current) return;
-    if (badWord(text)) return toast('🤖 Message bloqué par la modération automatique : langage vulgaire ou inapproprié. Reformule ton message.', 'error', 6000);
+    // 🤖 Names the problem, nudges before vulgar words or personal data, help card, pause after repeated blocks.
+    if (!(await allowText(text))) return;
     input.value = '';
     const to = current;
     try { localStorage.removeItem(draftKey(to)); } catch { /* ignore */ }
@@ -381,7 +414,7 @@ function report(m) {
       h('label.check', quote, h('span', theirs.length ? `Joindre ses ${theirs.length} derniers messages` : 'Aucun message de sa part à joindre'))),
     actions: [{ label: 'Annuler' }, {
       label: 'Envoyer aux délégués', variant: 'btn-primary', onClick: async () => {
-        const lines = [`🛡️ Signalement : ${m.display_name} (@${m.username})`, text.value.trim() || '(sans commentaire)'];
+        const lines = [`🛡️ Signalement : ${m.raw_name ?? m.display_name} (@${m.raw_username ?? m.username})`, text.value.trim() || '(sans commentaire)'];
         if (quote.checked) lines.push('— Ses derniers messages :', ...theirs.map((r) => `« ${r.text.slice(0, 300)} » (${fmtDay(r.created_at)} ${fmtTime(r.created_at)})`));
         await reportToDelegates(lines.join('\n'));
         toast('Signalement envoyé aux délégués 🛡️', 'success');

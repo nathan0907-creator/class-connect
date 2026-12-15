@@ -1,8 +1,9 @@
 // Encrypted file storage shared by the chat and the course library.
 // Files are encrypted with the class key, then split into ~900 KB Firestore documents ("chunks").
-import { doc, getDoc, setDoc, deleteDoc, Bytes } from 'firebase/firestore';
+import { doc, getDoc, deleteDoc, Bytes } from 'firebase/firestore';
 import { sub } from './fb.js';
 import { state } from './state.js';
+import { createCounted } from './quota.js';
 import { encryptBytes, decryptBytes } from './crypto.js';
 
 export const MAX_FILE = 15 * 1024 * 1024;
@@ -16,7 +17,7 @@ export async function uploadEncrypted(file, key, onProgress) {
   const id = doc(sub(state.cls.id, 'chunks')).id;
   for (let n = 0; n < chunks; n++) {
     onProgress?.(n / chunks);
-    await setDoc(sub(state.cls.id, 'chunks', `${id}_${n}`), {
+    await createCounted(sub(state.cls.id, 'chunks', `${id}_${n}`), {
       uploader: state.me.id, n, data: Bytes.fromUint8Array(bytes.subarray(n * CHUNK, (n + 1) * CHUNK)),
     });
   }

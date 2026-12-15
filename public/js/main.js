@@ -1,9 +1,10 @@
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, getDoc, getDocs, onSnapshot, query, where, collection, writeBatch, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, getDocs, onSnapshot, query, where, collection, writeBatch, updateDoc, deleteDoc, serverTimestamp, deleteField } from 'firebase/firestore';
 import { configured, auth, db, userRef, classRef, sub, plain, friendly, startAnalytics, clearOfflineData } from './fb.js';
-import { state, emit, on, isDelegate, isDeputy, isTeacher, isPrincipal, canPublish } from './state.js';
-import { unlockIdentity, storePrivateKey, loadPrivateKey, clearKeys } from './crypto.js';
+import { state, emit, on, isDelegate, isDeputy, isTeacher, isPrincipal, canPublish, wipeLocalDrafts } from './state.js';
+import { unlockIdentity, storePrivateKey, loadPrivateKey, clearKeys, fingerprint } from './crypto.js';
 import { loadKeys, shareNeeded, currentKey } from './keyring.js';
+import { loadPins, forgetPins } from './pins.js';
 import { initAuthFlow } from './authflow.js';
 import { initChat, startChat, stopAllChat, purgeExpired } from './chat.js';
 import { startModeration, stopModeration } from './moderation.js';
@@ -20,7 +21,8 @@ import { initInstall } from './install.js';
 import { initGuide } from './guide.js';
 import { initProfiles, startProfiles, stopProfiles } from './profiles.js';
 import { initEvents, startEvents, stopEvents } from './events.js';
-import { initTheme, applyTheme } from './theme.js';
+import { initSkin } from './skin.js';
+import { initShell } from './shell.js';
 import { applyQualityClass } from './quality.js';
 import { initDM, startDM, stopDM, bindDMComposer } from './dm.js';
 import { initPM, startPM, stopPM } from './pm.js';
@@ -30,7 +32,7 @@ import { initLife, startLife, stopLife } from './life.js';
 import { startSettings, stopSettings } from './admin.js';
 import { initDisplay } from './display.js';
 import { initCosmos } from './cosmos.js';
-import { initSecurity, startDevice, stopDevice, forgetDevice } from './security.js';
+import { initSecurity, startDevice, stopDevice, forgetDevice, sessionClosed, recheckSession, kicked } from './security.js';
 import { initShortcuts } from './shortcuts.js';
 import { initShare } from './share.js';
 import { initArg } from './arg.js';
@@ -38,9 +40,15 @@ import { initWelcomeVideo } from './welcome-video.js';
 import { initSupport } from './support.js';
 import { initNotice } from './notice.js';
 import { initFeedback } from './feedback.js';
-import { initThemeVote } from './theme-vote.js';
 import { $, $$, h, toast, toastError, enableTilt, busy, avatar } from './ui.js';
 import { safeColor } from './safe.js';
+import { maskName } from './modbot.js';
+import { mustPass } from './guard.js';
+
+// 🤖 Names typed by members (class name, pseudos) are shown everywhere: their vulgar words are starred once, here.
+// The typed names stay in raw_name / raw_username / name_raw, for report evidence and the rename field only.
+// `name_raw` keeps what was typed, for the delegates' rename field only (re-saving must not store the stars).
+const classView = (c) => ({ ...c, name: maskName(c.name), name_raw: c.name });
 
 let authFlow = null;
 let meUnsub = null;
@@ -127,7 +135,10 @@ function bindUnlock() {
   $$('[data-action="logout"]').forEach((b) => b.addEventListener('click', logout));
 }
 
+let loggingOut = false;
 async function logout() {
+  if (loggingOut) return;
+  loggingOut = true;
   await forgetDevice();
   stopClass();
   stopMe();
@@ -135,6 +146,7 @@ async function logout() {
   try { await signOut(auth); } catch { /* offline */ }
   await clearKeys();
   await clearOfflineData();
+  wipeLocalDrafts();
   location.reload();
 }
 
@@ -151,7 +163,14 @@ async function joinWithCode(raw) {
     const invite = await getDoc(doc(db, 'invites', code));
     if (!invite.exists()) throw new Error('Code d\'invitation inconnu ou expiré : demande un nouveau lien à ton délégué');
     const role = invite.get('role') === 'teacher' ? 'teacher' : 'student';
-    await updateDoc(userRef(state.me.id), { class_id: invite.get('class_id'), status: 'pending', role, invite_code: code });
+    // The code is only there for the security rules to check the request: it goes in a document nobody can read (never
+    // on the profile, which the class reads: a teacher's code would leak), then it is erased.
+    const proof = doc(db, 'join_codes', state.me.id);
+    const batch = writeBatch(db);
+    batch.set(proof, { code });
+    batch.update(userRef(state.me.id), { class_id: invite.get('class_id'), status: 'pending', role, invite_code: deleteField() });
+    await batch.commit();
+    deleteDoc(proof).catch(() => {});
     clearInvite();
     toast(role === 'teacher' ? 'Code professeur reconnu 🎓 Le délégué doit valider ta demande.' : 'Demande envoyée ! Un délégué doit la valider 🚀', 'success', 6000);
     join.reset();
@@ -178,6 +197,7 @@ function bindClassForms() {
     if (name.length < 2) return formError(create, 'Nom de classe trop court');
     busy(btn, true);
     try {
+      await mustPass(name);
       const ref = doc(collection(db, 'classes'));
       const code = inviteCode();
       const batch = writeBatch(db);
@@ -189,8 +209,8 @@ function bindClassForms() {
       formError(create, '');
       await state.space.warpJump();
       await route();
-      toast('Classe créée ! Partage le code d\'invitation depuis le Poste du délégué ⭐', 'success', 6000);
-    } catch (err) { formError(create, friendly(err)); }
+      toast('Classe créée ! Partage le code d\'invitation depuis Classe → Délégué ⭐', 'success', 6000);
+    } catch (err) { if (!err.quiet) formError(create, friendly(err)); }
     finally { busy(btn, false); }
   });
 }
@@ -200,7 +220,18 @@ async function route() {
   if (routing) return routing;
   routing = (async () => {
     const user = auth.currentUser;
-    if (!user) { stopClass(); stopMe(); authFlow?.reset(); return show('auth'); }
+    if (!user) {
+      stopClass();
+      stopMe();
+      // The session ended without « Se déconnecter » (password changed elsewhere…): nothing readable stays here either.
+      if (state.me && !loggingOut) return logout();
+      state.privateKey = null;
+      forgetPins();
+      wipeLocalDrafts();
+      await clearKeys();
+      authFlow?.reset();
+      return show('auth');
+    }
 
     const meSnap = await getDoc(userRef(user.uid));
     if (!meSnap.exists()) {
@@ -209,6 +240,9 @@ async function route() {
       return show('auth');
     }
     state.me = plain(meSnap);
+    if (await sessionClosed(state.me)) { stopClass(); return kicked(); }
+    // Older accounts kept the invite code they joined with (a teacher's code was readable by the class): dropped.
+    if (state.me.invite_code) updateDoc(userRef(user.uid), { invite_code: deleteField() }).catch(() => {});
     if (!state.privateKey) state.privateKey = await loadPrivateKey(user.uid);
     watchMe();
     if (!state.privateKey) { fillIdentity(); return show('unlock'); }
@@ -216,7 +250,7 @@ async function route() {
     state.cls = null;
     if (state.me.class_id) {
       const cs = await getDoc(classRef(state.me.class_id)).catch(() => null);
-      if (cs?.exists()) state.cls = plain(cs);
+      if (cs?.exists()) state.cls = classView(plain(cs));
     }
     fillIdentity();
 
@@ -234,7 +268,11 @@ async function route() {
     }
     if (state.me.status === 'pending') {
       stopClass();
-      const members = (await getDocs(query(collection(db, 'users'), where('class_id', '==', state.cls.id)))).docs.map(plain);
+      // Compared by the delegate when this account comes back with new keys (forgotten password).
+      fingerprint(state.me.public_key).then((n) => { $('[data-my-number]').textContent = n; }).catch(() => {});
+      // While waiting, only the delegates' profiles are readable (the rest of the class isn't).
+      const members = (await getDocs(query(collection(db, 'users'), where('class_id', '==', state.cls.id), where('role', '==', 'delegate')))
+        .catch(() => ({ docs: [] }))).docs.map(plain);
       const delegates = members.filter((m) => m.role === 'delegate' && m.status === 'active');
       $('[data-pending-delegates]').textContent = delegates.length
         ? `Délégué${delegates.length > 1 ? 's' : ''} : ${delegates.map((d) => d.display_name).join(', ')}` : '';
@@ -252,6 +290,8 @@ function watchMe() {
     const before = state.me;
     const after = plain(snap);
     state.me = after;
+    if (after.sessions_after && before.sessions_after !== after.sessions_after) recheckSession();
+    if (before.class_id && before.class_id !== after.class_id) wipeLocalDrafts();
     if (before.class_id !== after.class_id || before.status !== after.status || before.role !== after.role) {
       if (before.status === 'pending' && after.status === 'active') toast('Ta demande a été acceptée ! 🚀', 'success');
       if (before.class_id && !after.class_id && before.status !== 'none') toast('Tu ne fais plus partie de la classe', 'info');
@@ -288,10 +328,10 @@ async function enterApp() {
   startCalls();
   if (isDelegate() || isTeacher()) {
     startModeration();
-    purgeExpired().catch(() => {});
   } else {
     stopModeration();
   }
+  purgeExpired().catch(() => {});
   show('app');
   syncPush();
   startDevice();
@@ -307,13 +347,14 @@ async function enterApp() {
 function startClass(cid) {
   liveClassId = cid;
   state.classKeys.clear();
+  loadPins(cid);
   let firstMembers;
   const membersReady = new Promise((r) => { firstMembers = r; });
 
   classUnsubs.push(onSnapshot(classRef(cid), (snap) => {
     if (!snap.exists()) return;
     const prevEpoch = state.cls?.key_epoch;
-    state.cls = plain(snap);
+    state.cls = classView(plain(snap));
     fillIdentity();
     emit('members');
     if (prevEpoch && prevEpoch !== state.cls.key_epoch) loadKeys().then(updateE2EEStatus);
@@ -321,7 +362,7 @@ function startClass(cid) {
 
   classUnsubs.push(onSnapshot(query(collection(db, 'users'), where('class_id', '==', cid)), (snap) => {
     // Colours end up in CSS: anything but "#rrggbb" is replaced (see safe.js).
-    state.members = new Map(snap.docs.map((d) => { const m = plain(d); return [d.id, { ...m, color: safeColor(m.color) }]; }));
+    state.members = new Map(snap.docs.map((d) => { const m = plain(d); return [d.id, { ...m, color: safeColor(m.color), display_name: maskName(m.display_name), username: maskName(m.username), raw_name: m.display_name, raw_username: m.username }]; }));
     emit('members');
     firstMembers();
     const someoneNew = snap.docChanges().some((c) => c.type !== 'removed' && c.doc.get('status') === 'active');
@@ -375,7 +416,7 @@ function watchNetwork() {
     document.body.classList.toggle('offline', !navigator.onLine);
     $('[data-offline]').hidden = navigator.onLine;
   };
-  window.addEventListener('online', () => { update(); toast('De retour en ligne 🛰️ Les messages en attente partent.', 'success'); });
+  window.addEventListener('online', () => { update(); toast('De retour en ligne 📶 Les messages en attente partent.', 'success'); });
   window.addEventListener('offline', () => { update(); toast('Hors ligne : tu peux relire la classe, tes messages partiront au retour du réseau.', 'info', 6000); });
   update();
 }
@@ -386,28 +427,27 @@ async function boot() {
   applyQualityClass();
   initInstall();
   initGuide();
-  initTheme();
+  initSkin();
   initDisplay();
   initShortcuts();
   initShare();
   initSupport();
   initNotice();
   initFeedback();
-  initThemeVote();
   watchNetwork();
   if (captureInvite()) {
     setTimeout(() => toast('✉️ Invitation reçue ! Connecte-toi ou crée ton compte : ta demande pour rejoindre la classe partira automatiquement.', 'info', 9000), 800);
   }
-  // The 3D scene is loaded after the UI so the first paint stays fast; a stub stands in meanwhile.
+  // The living backdrop (petals or glass wallpaper) starts after the UI so the first paint stays fast; a stub
+  // stands in meanwhile.
   state.space = { mode: 'auth', setMode(m) { this.mode = m; }, warpJump: () => Promise.resolve(), pulse() {}, celebrate() {} };
-  const startSpace = () => import('./space.js').then(({ createSpace }) => {
-    const space = createSpace($('#space'));
+  const startSpace = () => import('./backdrop.js').then(({ createBackdrop }) => {
+    const space = createBackdrop($('#space'));
     space.setMode(state.space.mode);
     state.space = space;
-    applyTheme();
     document.body.classList.add('space-ready');
     emit('space-ready');
-  }).catch((err) => console.warn('3D indisponible', err));
+  }).catch((err) => console.warn('Fond animé indisponible', err));
   if ('requestIdleCallback' in window) requestIdleCallback(startSpace, { timeout: 1200 }); else setTimeout(startSpace, 300);
   if (!configured) return show('setup');
   if (!window.isSecureContext || !crypto.subtle) {
@@ -447,9 +487,12 @@ async function boot() {
 
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => showPanel(b.dataset.panel)));
   on('goto', showPanel);
+  initShell();
   on('reroute', route);
   on('logout', logout);
   on('keys', updateE2EEStatus);
+  // Someone's changed key has just been checked: what was waiting for it goes on (class keys received or handed out).
+  on('pins', () => { if (liveClassId) loadKeys().then(() => { updateE2EEStatus(); shareNeeded(); }).catch(() => {}); });
   on('profiles', fillIdentity);
 
   onAuthStateChanged(auth, () => {

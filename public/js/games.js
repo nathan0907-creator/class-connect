@@ -9,6 +9,8 @@ import { h, modal, toast, toastError, confirmDialog } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
 import { generate, quizSchema } from './ai.js';
 import { postTo } from './chat.js';
+import { maskBad } from './modbot.js';
+import { mustPass } from './guard.js';
 
 const col = (name) => sub(state.cls.id, name);
 export const GAMES = { ttt: '⭕ Morpion', c4: '🔴 Puissance 4', rps: '✊ Pierre-feuille-ciseaux' };
@@ -19,7 +21,7 @@ const others = () => [...state.members.values()].filter((m) => m.status === 'act
 
 /** Invitations are posted in the class channel (the staff room for teachers). */
 async function invite(payload) {
-  await postTo(channelsFor()[0], payload).catch(() => {});
+  await postTo(channelsFor()[0], payload, {}, { checked: true }).catch(() => {});
 }
 
 // ------------------------------------------------------------ mini-games
@@ -71,10 +73,17 @@ export function openGame(gid) {
     const g = { ...plain(snap), id: gid };
     if (g.winner && !counted && g.players.includes(state.me.id)) {
       counted = true;
-      if (!sessionStorage.getItem(`cc-game-${gid}`)) { sessionStorage.setItem(`cc-game-${gid}`, '1'); emit('activity', 'games'); }
+      emit('activity', { type: 'games', key: gid, moves: myMoves(g) });   // XP once per game (stats.js), ≥ 2 moves played
     }
     box.replaceChildren(renderGame(g));
   }, (err) => box.replaceChildren(h('p.form-error', err.message)));
+}
+
+/** How many moves I really played (a game abandoned right away earns no XP). */
+function myMoves(g) {
+  if (g.kind === 'rps') return g.reveals?.[g.players[0]] && g.reveals?.[g.players[1]] ? 2 : 0;
+  const mine = g.players[0] === state.me.id ? (g.kind === 'c4' ? 'R' : 'X') : (g.kind === 'c4' ? 'J' : 'O');
+  return [...String(g.board || '')].filter((c) => c === mine).length;
 }
 
 function status(g) {
@@ -196,7 +205,7 @@ export async function openLiveQuiz() {
     const snap = await getDocs(query(col('quizzes'), orderBy('created_at', 'desc'), limit(10)));
     const rows = snap.docs.map(plain).filter((q) => q.phase !== 'end' && Date.now() - q.created_at < 864e5);
     listBox.replaceChildren(...(rows.length ? rows.map((q) => h('button.search-hit', { type: 'button', onclick: () => { m.close(); playQuiz(q.id); } },
-      h('small', `animé par ${memberName(q.host)}`), h('span', `${q.title} · ${q.count} questions`))) : [h('p.muted.small', 'Aucun quiz en cours.')]));
+      h('small', `animé par ${memberName(q.host)}`), h('span', `${maskBad(q.title)} · ${q.count} questions`))) : [h('p.muted.small', 'Aucun quiz en cours.')]));
   } catch { listBox.replaceChildren(h('p.muted.small', 'Liste indisponible')); }
 }
 
@@ -245,8 +254,10 @@ function createQuiz() {
         }).filter((q) => q.question && q.choices.filter(Boolean).length >= 2 && q.choices[q.answer]);
         if (title.value.trim().length < 2) throw new Error('Donne un titre');
         if (!questions.length) throw new Error('Ajoute au moins une question complète (avec la bonne réponse cochée)');
+        // 🤖 Title (stored in clear), questions and answers: checked before the quiz opens.
+        await mustPass([title.value.trim(), questions.map((q) => [q.question, q.choices])]);
         m.close();
-        await startLiveQuiz(title.value.trim(), questions);
+        await startLiveQuiz(title.value.trim(), questions, { checked: true });
         return false;
       } },
     ],
@@ -254,7 +265,8 @@ function createQuiz() {
 }
 
 /** Opens a live quiz (also used by « Défier la classe » after a revision quiz). questions: [{ question, choices, answer }]. */
-export async function startLiveQuiz(title, questions) {
+export async function startLiveQuiz(title, questions, { checked = false } = {}) {
+  if (!checked) await mustPass([title, questions.map((q) => [q.question, q.choices])]);
   const ref = doc(col('quizzes'));
   // The right answers stay on this device: they are published one by one, when revealed.
   try { localStorage.setItem(`cc-quiz-${ref.id}`, JSON.stringify(questions.map((q) => q.answer))); } catch { /* ignore */ }
@@ -267,7 +279,7 @@ export async function startLiveQuiz(title, questions) {
 }
 
 export function quizCard({ qid, title }) {
-  return h('div.game-card', h('b', `⚡ Quiz en direct : ${title}`), h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: () => playQuiz(qid) }, 'Jouer'));
+  return h('div.game-card', h('b', `⚡ Quiz en direct : ${maskBad(title)}`), h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: () => playQuiz(qid) }, 'Jouer'));
 }
 
 const COLORS = ['#ff5f7a', '#00d4ff', '#ffb547', '#3dffa8', '#c77dff', '#5b8cff'];
@@ -278,6 +290,7 @@ function playQuiz(qid) {
   let questions = null;
   let answers = [];
   let tick = null;
+  let counted = false;
   modal({ title: '⚡ Quiz en direct', wide: true, body: box, onClose: () => { unsubs.forEach((u) => u()); clearInterval(tick); } });
   const draw = () => {
     if (!quiz) return;
@@ -287,16 +300,16 @@ function playQuiz(qid) {
     const q = questions?.[quiz.index];
     const byQ = answers.filter((a) => a.index === quiz.index);
     const mine = byQ.find((a) => a.uid === state.me.id);
-    const out = [h('h3', quiz.title)];
+    const out = [h('h3', maskBad(quiz.title))];
     if (quiz.phase === 'lobby') out.push(h('p', host ? 'Tout le monde est prêt ? Lance la première question !' : `En attente de ${memberName(quiz.host)}…`));
     if (q && (quiz.phase === 'question' || quiz.phase === 'reveal')) {
       const left = Math.max(0, 20 - Math.floor((Date.now() - quiz.started_at) / 1000));
       out.push(h('p.quiz-counter', `Question ${quiz.index + 1}/${quiz.count}${quiz.phase === 'question' ? ` · ⏱️ ${left} s` : ''} · ${byQ.length} réponse(s)`),
-        h('p.quiz-question', q.question),
+        h('p.quiz-question', maskBad(q.question)),
         h('div.quiz-answers', q.choices.map((c, i) => c ? h(`button.quiz-answer${mine?.choice === i ? '.picked' : ''}${quiz.phase === 'reveal' && quiz.answer === i ? '.right' : ''}`, {
           type: 'button', style: { '--c': COLORS[i] }, disabled: quiz.phase !== 'question' || !!mine || left <= 0 || host,
           onclick: () => setDoc(doc(col('quizzes'), qid, 'answers', `${state.me.id}_${quiz.index}`), { uid: state.me.id, index: quiz.index, choice: i, at: serverTimestamp() }).catch(toastError),
-        }, c) : null)));
+        }, maskBad(c)) : null)));
       if (quiz.phase === 'reveal' && !host) out.push(h('p.lq-feedback', !mine ? '⏱️ Pas répondu' : mine.choice === quiz.answer ? '✅ Bonne réponse !' : '❌ Raté'));
     }
     if (quiz.phase === 'end' || quiz.phase === 'reveal') out.push(h('h4', quiz.phase === 'end' ? '🏆 Classement final' : 'Classement'), scoreboard(quiz, answers));
@@ -308,7 +321,9 @@ function playQuiz(qid) {
         quiz.phase === 'reveal' && next >= quiz.count ? h('button.btn.btn-primary', { type: 'button', onclick: () => updateDoc(doc(col('quizzes'), qid), { phase: 'end', answer: secretAnswers }).catch(toastError) }, 'Terminer et voir le classement') : null));
       if (!secretAnswers) out.push(h('p.hint', '⚠️ Les bonnes réponses ne sont pas sur cet appareil : anime le quiz depuis celui où tu l\'as créé.'));
     }
-    if (quiz.phase === 'end' && !sessionStorage.getItem(`cc-quiz-played-${qid}`)) { sessionStorage.setItem(`cc-quiz-played-${qid}`, '1'); emit('activity', 'games'); }
+    // XP once per quiz (stats.js), only if I answered — or, for the host, if someone else did (anti-glitch E14).
+    const played = host ? answers.some((a) => a.uid !== state.me.id) : answers.some((a) => a.uid === state.me.id);
+    if (quiz.phase === 'end' && played && !counted) { counted = true; emit('activity', { type: 'games', key: `quiz:${qid}`, played }); }
     box.replaceChildren(...out);
   };
   unsubs.push(onSnapshot(doc(col('quizzes'), qid), async (snap) => {

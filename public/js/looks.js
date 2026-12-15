@@ -2,7 +2,8 @@
 // "space ID card". Chosen in the profile editor and saved in the encrypted profile (see profiles.js).
 import { state } from './state.js';
 import { h, modal, toast, avatar } from './ui.js';
-import { statsOf, badgeList, levelOf } from './stats.js';
+import { maskBad } from './modbot.js';
+import { statsOf, badgeList, levelOf, hasBadge } from './stats.js';
 import { starName, constellationName } from './cosmos.js';
 import { argDone } from './arg.js';
 
@@ -23,19 +24,19 @@ export const bannerCss = (key) => (BANNERS[key] ? `linear-gradient(120deg, ${BAN
 /** Avatar frames: free, or unlocked by a badge (see stats.js). */
 export const FRAMES = {
   neon: { label: 'Néon', colors: ['#00d4ff', '#7c5cff'] },
-  rocket: { label: 'Décollage', badge: 'first', colors: ['#7ae6ff', '#1f4fd6'], emoji: '🚀' },
+  rocket: { label: 'C\'est parti', badge: 'first', colors: ['#7ae6ff', '#1f4fd6'], emoji: '🚀' },
   heart: { label: 'Bienveillant', badge: 'kind', colors: ['#ff9ee8', '#ff4d6d'], emoji: '💐' },
   brain: { label: 'Révisionniste', badge: 'reviser', colors: ['#b4ff5c', '#1fd18a'], emoji: '📚' },
   gamer: { label: 'Joueur', badge: 'gamer', colors: ['#c77dff', '#ff4fd8'], emoji: '🎮' },
   fire: { label: 'Semaine de feu', badge: 'streak7', colors: ['#ffcf6b', '#ff5f1f'], emoji: '🔥' },
-  comet: { label: 'Comète', badge: 'streak30', colors: ['#7af0ff', '#ffffff'], emoji: '☄️' },
-  planet: { label: 'Astronaute', badge: 'xp1000', colors: ['#6c4cff', '#29d3ff'], emoji: '🪐' },
+  comet: { label: 'Inarrêtable', badge: 'streak30', colors: ['#7af0ff', '#ffffff'], emoji: '⚡' },
+  planet: { label: 'Expert', badge: 'xp1000', colors: ['#6c4cff', '#29d3ff'], emoji: '💎' },
   star: { label: 'Légende du chat', badge: 'legend', colors: ['#fff1a0', '#ffcf6b'], emoji: '🌟' },
-  crown: { label: 'Commandant', badge: 'xp10000', colors: ['#ffe07a', '#b8860b'], emoji: '👑' },
+  crown: { label: 'Champion', badge: 'xp10000', colors: ['#ffe07a', '#b8860b'], emoji: '👑' },
   echo: { label: 'Écho', secret: true, colors: ['#3dffa8', '#00d4ff'], emoji: '🛸' },
 };
 // Secret frames can't be checked for others (the story is solved on each device): shown if chosen.
-export const frameUnlocked = (uid, key) => Object.hasOwn(FRAMES, key) && (FRAMES[key].secret ? uid !== state.me?.id || argDone() : !FRAMES[key].badge || (statsOf(uid).badges || []).includes(FRAMES[key].badge));
+export const frameUnlocked = (uid, key) => Object.hasOwn(FRAMES, key) && (FRAMES[key].secret ? uid !== state.me?.id || argDone() : !FRAMES[key].badge || hasBadge(uid, FRAMES[key].badge));
 
 /** Animated moods: an emoji and its animation. */
 export const MOODS = {
@@ -114,8 +115,9 @@ export function profileBanner(p) {
 export function songLine(p) {
   if (!p.song) return null;
   // Only a search link built here (never a link typed by someone): no way to smuggle a dangerous address.
-  const url = `https://music.youtube.com/search?q=${encodeURIComponent(p.song)}`;
-  return h('p.pv-song', '🎵 ', h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, p.song));
+  const song = maskBad(p.song);
+  const url = `https://music.youtube.com/search?q=${encodeURIComponent(song)}`;
+  return h('p.pv-song', '🎵 ', h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, song));
 }
 export function moodLine(p) {
   const m = MOODS[p.mood];
@@ -145,22 +147,22 @@ function cardData(m) {
 export function openIdCard(m) {
   const d = cardData(m);
   const card = h('div.id-card', { style: { '--b1': d.banner[0], '--b2': d.banner[1], '--b3': d.banner[2] } },
-    h('div.id-top', h('b', '🛰️ CLASS CONNECT'), h('small', 'Carte d\'identité spatiale')),
+    h('div.id-top', h('b', '🎓 CLASS CONNECT'), h('small', 'Carte d\'identité')),
     h('div.id-body',
       avatar(m, 92),
       h('div.id-fields',
         h('b.id-name', d.name, d.mood ? ` ${d.mood}` : ''),
         h('small', `@${d.username} · ${d.role}`),
         h('dl',
-          h('dt', 'Équipage'), h('dd', d.cls),
+          h('dt', 'Classe'), h('dd', d.cls),
           h('dt', 'Étoile'), h('dd', `⭐ ${d.star}`),
           h('dt', 'Niveau'), h('dd', `${d.level} · ${d.xp} XP`),
-          d.since ? [h('dt', 'À bord depuis'), h('dd', d.since)] : null,
-          d.song ? [h('dt', 'En boucle'), h('dd', `🎵 ${d.song}`)] : null),
+          d.since ? [h('dt', 'Membre depuis'), h('dd', d.since)] : null,
+          d.song ? [h('dt', 'En boucle'), h('dd', `🎵 ${maskBad(d.song)}`)] : null),
         d.badges ? h('div.id-badges', d.badges) : null)),
     h('div.id-foot', h('code', d.id), h('span', d.constellation)));
   modal({
-    title: '🆔 Carte d\'identité spatiale',
+    title: '🆔 Carte d\'identité',
     wide: true,
     body: h('div', card),
     actions: [
@@ -184,8 +186,8 @@ async function saveCard(d) {
   x.fillStyle = 'rgba(255,255,255,.8)';
   for (let i = 0; i < 40; i++) { x.beginPath(); x.arc((i * 137) % W, (i * 71) % 100 + 6, (i % 3) + 0.6, 0, 7); x.fill(); }
   x.fillStyle = '#fff';
-  x.font = '900 34px Orbitron, sans-serif'; x.fillText('🛰️ CLASS CONNECT', 40, 62);
-  x.font = '600 22px Inter, sans-serif'; x.fillText('Carte d\'identité spatiale', 40, 94);
+  x.font = '900 34px Orbitron, sans-serif'; x.fillText('🎓 CLASS CONNECT', 40, 62);
+  x.font = '600 22px Inter, sans-serif'; x.fillText('Carte d\'identité', 40, 94);
   // photo or initials
   x.save(); x.beginPath(); x.arc(170, 300, 110, 0, 7); x.clip();
   if (d.photo) {
@@ -204,19 +206,19 @@ async function saveCard(d) {
   };
   x.fillStyle = '#fff'; x.font = '800 44px Inter, sans-serif'; x.fillText(`${d.name} ${d.mood}`.slice(0, 26), 330, 190);
   x.fillStyle = 'rgba(255,255,255,.7)'; x.font = '600 22px Inter, sans-serif'; x.fillText(`@${d.username} · ${d.role}`, 330, 224);
-  line('Équipage', d.cls, 280);
+  line('Classe', d.cls, 280);
   line('Étoile', `⭐ ${d.star}`, 322);
   line('Niveau', `${d.level} · ${d.xp} XP`, 364);
-  if (d.since) line('À bord depuis', d.since, 406);
-  if (d.song) line('En boucle', `🎵 ${d.song}`, 448);
+  if (d.since) line('Membre depuis', d.since, 406);
+  if (d.song) line('En boucle', `🎵 ${maskBad(d.song)}`, 448);
   if (d.badges) { x.font = '34px sans-serif'; x.fillText(d.badges.slice(0, 40), 330, 510); }
   x.fillStyle = 'rgba(255,255,255,.75)'; x.font = '600 20px monospace'; x.fillText(d.id, 60, 555);
   x.textAlign = 'right'; x.font = '600 20px Inter, sans-serif'; x.fillText(d.constellation, W - 60, 555);
   const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
   if (!blob) return toast('Impossible de créer l\'image', 'error');
-  const file = new File([blob], `carte-spatiale-${d.username}.png`, { type: 'image/png' });
+  const file = new File([blob], `carte-identite-${d.username}.png`, { type: 'image/png' });
   if (navigator.canShare?.({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
-    await navigator.share({ files: [file], title: 'Ma carte d\'identité spatiale' }).catch(() => {});
+    await navigator.share({ files: [file], title: 'Ma carte d\'identité Class Connect' }).catch(() => {});
     return;
   }
   const url = URL.createObjectURL(blob);

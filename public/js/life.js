@@ -1,4 +1,4 @@
-// "Vie de classe" tab: question of the day, mascot, XP, compliments, playlist, journal, time capsule, birthday cards,
+// "Vie de classe" tab: the class companion (pets.js), question of the day, XP, compliments, playlist, journal, time capsule, birthday cards,
 // end-of-year awards and the class photo. Everything written by members is end-to-end encrypted (see vault.js).
 import {
   onSnapshot, query, where, orderBy, limit, getDocs, getDoc, addDoc, setDoc, updateDoc, deleteDoc, doc, writeBatch,
@@ -8,16 +8,19 @@ import { db, sub, plain } from './fb.js';
 import { state, on, emit, isDelegate, memberName } from './state.js';
 import { $, h, modal, toast, toastError, avatar, confirmDialog, fmtDay, isSafeAvatar } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
+import { createCounted } from './quota.js';
+import { mustPass, mustPassMedia, shown, reportChip, reportToDelegatesAbout, shieldedImg } from './guard.js';
 import { questionOfTheDay } from './daily.js';
-import { mascot, myProgress, leaderboard, startStats, stopStats } from './stats.js';
+import { myProgress, leaderboard, startStats, stopStats } from './stats.js';
+import { initPets, startPets, stopPets, petCard } from './pets.js';
 import { fmtBirthday } from './profiles.js';
 import { insertInComposer } from './chat.js';
 import { openGames, openLiveQuiz } from './games.js';
 import { openConstellation } from './cosmos.js';
-import { openThemeVote } from './theme-vote.js';
 import { orgTiles } from './orga.js';
 
 let root;
+let rest;                // everything under the companion card (rebuilt on 'stats'; the card itself is updated in place)
 let board = [];          // decrypted compliments / songs / memories
 let unsubs = [];
 const col = (name) => sub(state.cls.id, name);
@@ -26,6 +29,7 @@ const MUSIC = /^https:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be|open\.spot
 
 export function initLife() {
   root = $('#panel-life .life-body');
+  initPets();
   on('panel', (name) => { if (name === 'life') render(); });
   on('stats', () => { if (isOpen()) render(); });
   on('profiles', () => { if (isOpen()) render(); openMyCard(); });
@@ -35,6 +39,7 @@ const isOpen = () => $('#panel-life')?.classList.contains('active');
 export function startLife() {
   stopLife();
   startStats();
+  startPets();
   unsubs.push(onSnapshot(query(col('board'), orderBy('created_at', 'desc'), limit(300)), async (snap) => {
     const out = [];
     for (const d of snap.docs) {
@@ -46,14 +51,20 @@ export function startLife() {
     emit('board');
   }, () => {}));
 }
-export function stopLife() { unsubs.forEach((u) => u()); unsubs = []; board = []; stopStats(); }
+export function stopLife() { unsubs.forEach((u) => u()); unsubs = []; board = []; stopStats(); stopPets(); }
 
 // ------------------------------------------------------------ the tab
 function render() {
   if (!root || !state.cls) return;
   const q = questionOfTheDay();
   const tile = (emoji, title, text, run) => h('button.life-tile.card.tilt', { type: 'button', onclick: run }, h('span.tile-emoji', emoji), h('b', title), h('small', text));
-  root.replaceChildren(
+  // The companion's card is one persistent element: re-inserting it would restart its animations (and a stroke).
+  const pet = petCard();
+  if (root.firstChild !== pet || !rest?.isConnected) {
+    rest = h('div.life-rest');
+    root.replaceChildren(pet, rest);
+  }
+  rest.replaceChildren(
     h('div.life-top',
       h('div.qotd.card',
         h('small', '💬 Question du jour'), h('p', q),
@@ -61,7 +72,6 @@ function render() {
           emit('goto', 'chat');
           setTimeout(() => insertInComposer(`💬 Question du jour : « ${q} » — `), 150);
         } }, 'Répondre dans le chat')),
-      h('div.card', mascot()),
       h('button.card.progress-card', { type: 'button', onclick: () => modal({ title: '🏆 Ma progression', wide: true, body: myProgress() }) }, myProgressMini())),
     h('h3.life-title', '🎉 S\'amuser'),
     h('div.life-grid',
@@ -75,8 +85,7 @@ function render() {
       tile('🎂', 'Cartes d\'anniversaire', 'Signe la carte des prochains anniversaires', openCards),
       tile('🏅', 'Album de fin d\'année', 'Les votes « le plus… » de la classe', openAwards),
       tile('🖼️', 'Photo de classe', 'Une mosaïque avec tous les avatars', openMosaic),
-      tile('🌌', 'Constellation', 'Une étoile par membre, elle grandit avec la classe', openConstellation),
-      tile('🗳️', 'Vote des thèmes', 'Choisis le prochain look de l\'appli', openThemeVote)),
+      tile('🌌', 'Constellation', 'Une étoile par membre, elle grandit avec la classe', openConstellation)),
     h('h3.life-title', '📋 S\'organiser'),
     h('div.life-grid', orgTiles(tile)));
 }
@@ -89,8 +98,10 @@ function myProgressMini() {
 }
 
 // ------------------------------------------------------------ posts (compliments, songs, memories)
-async function post(kind, data, extra = {}) {
-  await addDoc(col('board'), { kind, by: state.me.id, ...extra, ...(await seal(`board:${kind}`, data)), created_at: serverTimestamp() });
+async function post(kind, data, extra = {}, checked = false) {
+  // 🤖 Every text of the post (compliment, song title, memory…) is checked by the bot first.
+  if (!checked) await mustPass(data);
+  await createCounted(doc(col('board')), { kind, by: state.me.id, ...extra, ...(await seal(`board:${kind}`, data)), created_at: serverTimestamp() });
 }
 function likeBtn(item) {
   const likes = item.likes || {};
@@ -126,12 +137,14 @@ function openCompliments() {
     if (text.value.trim().length < 3) return toast('Écris ton compliment', 'error');
     const btn = e.currentTarget;
     btn.disabled = true;
-    try { await post('compliment', { text: text.value.trim() }, { to: to.value }); text.value = ''; emit('activity', 'compliments'); toast('Compliment envoyé 💐', 'success'); }
+    const who = to.value;
+    try { await post('compliment', { text: text.value.trim() }, { to: who }); text.value = ''; emit('activity', { type: 'compliments', to: who }); toast('Compliment envoyé 💐', 'success'); }
     catch (err) { toastError(err); } finally { btn.disabled = false; }
   } }, 'Envoyer 💐'), h('p.hint', 'Signé de ton nom. Les compliments méchants ou moqueurs peuvent être supprimés par la personne visée ou les délégués.'));
   liveList('💐 Mur des compliments', form, () => board.filter((b) => b.kind === 'compliment').map((b) => h('div.post.compliment',
     h('div.post-head', avatar(state.members.get(b.to), 28), h('b', memberName(b.to)), h('small', ` · de ${memberName(b.by)} · ${fmtDay(b.created_at)}`)),
-    h('p', txt(b.data.text, 300)), h('div.post-foot', likeBtn(b), removeBtn(b, b.by === state.me.id || b.to === state.me.id || isDelegate())))));
+    h('p', shown(b.data.text, 300)), reportChip(txt(b.data.text, 300), () => reportToDelegatesAbout('Mur des compliments', b.by, txt(b.data.text, 300))),
+    h('div.post-foot', likeBtn(b), removeBtn(b, b.by === state.me.id || b.to === state.me.id || isDelegate())))));
 }
 
 function openPlaylist() {
@@ -147,7 +160,7 @@ function openPlaylist() {
     .sort((a, b) => Object.keys(b.likes || {}).length - Object.keys(a.likes || {}).length).map((b) => {
       const link = txt(b.data.url, 300);
       return h('div.post.song',
-        h('b', txt(b.data.title, 100)), h('small', ` · proposé par ${memberName(b.by)}`),
+        h('b', shown(b.data.title, 100)), h('small', ` · proposé par ${memberName(b.by)}`),
         MUSIC.test(link) ? h('a.btn.btn-ghost.btn-sm', { href: link, target: '_blank', rel: 'noopener noreferrer' }, '▶ Écouter') : null,
         h('div.post-foot', likeBtn(b), removeBtn(b, b.by === state.me.id || isDelegate())));
     }));
@@ -181,8 +194,12 @@ function openJournal() {
     btn.disabled = true;
       try {
         const f = file.files[0];
-        const photo = f && f.type.startsWith('image/') && !/svg/i.test(f.type) ? await smallPhoto(f) : '';
-        await post('memory', { text: text.value.trim(), photo }, { month: monthKey() });
+        const ok = f && f.type.startsWith('image/') && !/svg/i.test(f.type);
+        // 🤖 Text first (no photo check for nothing), then the photo, both on this device.
+        await mustPass(text.value.trim());
+        if (ok) await mustPassMedia(f);
+        const photo = ok ? await smallPhoto(f) : '';
+        await post('memory', { text: text.value.trim(), photo }, { month: monthKey() }, true);
         text.value = ''; file.value = '';
         toast('Souvenir ajouté 📔', 'success');
       } catch (err) { toastError(err); } finally { btn.disabled = false; }
@@ -194,8 +211,9 @@ function openJournal() {
   drawNav();
   liveList('📔 Journal de classe', form, () => board.filter((b) => b.kind === 'memory' && b.month === month).map((b) => h('div.post.memory',
     h('div.post-head', avatar(state.members.get(b.by), 28), h('b', memberName(b.by)), h('small', ` · ${fmtDay(b.created_at)}`)),
-    h('p', txt(b.data.text, 1000)),
-    PHOTO_RE.test(b.data.photo || '') ? h('img.memory-photo', { src: b.data.photo, alt: 'Souvenir' }) : null,
+    h('p', shown(b.data.text, 1000)), reportChip(txt(b.data.text, 1000), () => reportToDelegatesAbout('Journal de classe', b.by, txt(b.data.text, 1000))),
+    PHOTO_RE.test(b.data.photo || '') ? shieldedImg({ class: 'memory-photo', src: b.data.photo, alt: 'Souvenir' },
+      { key: `board:${b.id}`, report: () => reportToDelegatesAbout('Journal de classe', b.by, `[photo masquée par le bot] ${txt(b.data.text, 300)}`) }) : null,
     h('div.post-foot', likeBtn(b), removeBtn(b, b.by === state.me.id || isDelegate())))));
 }
 
@@ -215,6 +233,7 @@ async function openCapsules() {
         if (text.value.trim().length < 3) return toast('Écris ton message', 'error');
         if (!(at > Date.now() + 864e5)) return toast('Choisis une date dans plus d\'un jour', 'error');
         try {
+          await mustPass(text.value.trim());
           const ref = doc(col('capsules'));
           const batch = writeBatch(db);
           batch.set(ref, { by: state.me.id, open_at: Timestamp.fromDate(at), ...(await seal('capsule', { text: text.value.trim() })), created_at: serverTimestamp() });
@@ -234,7 +253,7 @@ async function openCapsules() {
       const snap = await getDoc(doc(col('capsules'), c.id)).catch(() => null);
       const data = snap?.exists() ? await unseal('capsule', plain(snap)) : null;
       return h('div.post', h('small', `${c.open_at <= Date.now() ? '🔓 Ouverte' : '🔒 (toi seul la vois)'} · de ${memberName(c.by)} · ${new Date(c.open_at).toLocaleDateString('fr-FR', { dateStyle: 'long' })}`),
-        h('p', txt(data?.text, 3000) || '…'));
+        h('p', shown(data?.text, 3000) || '…'));
     }));
     listBox.replaceChildren(...(items.length ? items : [h('p.muted.small', 'Aucune capsule pour l\'instant.')]));
   } catch (err) { listBox.replaceChildren(h('p.form-error', err.message)); }
@@ -281,6 +300,8 @@ async function signCard(m, at) {
       { label: 'Annuler' },
       { label: 'Signer', variant: 'btn-primary', onClick: async () => {
         if (text.value.trim().length < 2) throw new Error('Écris un petit mot');
+        // 🤖 Read alone by the birthday person on the day: checked like a message.
+        await mustPass(text.value.trim());
         const s = await seal(cardAad(id), { text: text.value.trim() }, state.me.id, data.epoch);
         await updateDoc(ref, { [`signatures.${state.me.id}`]: { iv: s.iv, ciphertext: s.ciphertext } });
         toast('Carte signée 🎉', 'success');
@@ -304,7 +325,8 @@ async function openMyCard() {
   const words = [];
   for (const [uid, s] of Object.entries(data.signatures || {})) {
     const w = await unseal(cardAad(id), { ...s, epoch: data.epoch }, uid);
-    if (w) words.push(h('div.card-word', h('b', memberName(uid)), h('p', txt(w.text, 500))));
+    if (w) words.push(h('div.card-word', h('b', memberName(uid)), h('p', shown(w.text, 500)),
+      reportChip(txt(w.text, 500), () => reportToDelegatesAbout('Carte d\'anniversaire', uid, txt(w.text, 500)))));
   }
   if (!words.length) return;
   try { localStorage.setItem(`cc-card-${id}`, '1'); } catch { /* ignore */ }
@@ -319,7 +341,7 @@ async function openAwards() {
     title: '🏅 Album de fin d\'année', wide: true,
     body: h('div.slot-form', isDelegate() ? h('div.post-form', title, h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: async () => {
       if (title.value.trim().length < 2) return toast('Donne un titre à la catégorie', 'error');
-      try { await addDoc(col('awards'), { title: title.value.trim(), open: true, votes: {}, created_at: serverTimestamp() }); m.close(); openAwards(); }
+      try { await mustPass(title.value.trim()); await addDoc(col('awards'), { title: title.value.trim(), open: true, votes: {}, created_at: serverTimestamp() }); m.close(); openAwards(); }
       catch (err) { toastError(err); }
     } }, 'Nouvelle catégorie')) : null,
     h('p.hint', 'Vote pour un camarade dans chaque catégorie (pas pour toi !). Les résultats s\'affichent quand le délégué clôt la catégorie. Les votes ne sont pas anonymes pour le délégué.'), box),
@@ -335,7 +357,7 @@ async function openAwards() {
         try { await updateDoc(doc(col('awards'), a.id), { [`votes.${state.me.id}`]: e.target.value || deleteField() }); toast('Vote enregistré 🗳️'); }
         catch (err) { toastError(err); }
       } }, h('option', { value: '' }, '— Mon vote —'), members.filter((x) => x.id !== state.me.id).map((x) => h('option', { value: x.id, selected: a.votes?.[state.me.id] === x.id }, x.display_name)));
-      return h('div.post.award', h('b', `🏅 ${a.title}`),
+      return h('div.post.award', h('b', `🏅 ${shown(a.title, 60)}`),
         a.open ? select : h('ol.award-podium', ranking.map(([uid, c]) => h('li', `${memberName(uid)} — ${c} vote${c > 1 ? 's' : ''}`))),
         h('small.muted', `${Object.keys(a.votes || {}).length} vote(s)${a.open ? '' : ' · catégorie close'}`),
         isDelegate() ? h('div.btn-row',

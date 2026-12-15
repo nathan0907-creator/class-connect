@@ -161,15 +161,15 @@ describe('emploi du temps importé par l\'IA (photo / PDF)', async () => {
       null, 'cours', 42,
     ]);
     assert.equal(out.length, 2);
-    assert.deepEqual({ ...out[0], color: undefined }, { day: 0, start_at: '08:30', end_at: '10:00', subject: 'Mathématiques', teacher: 'Mme Curie', room: 'B204', week: 'A', color: undefined });
+    assert.deepEqual({ ...out[0], color: undefined }, { day: 0, start_at: '08:30', end_at: '10:00', subject: 'Mathématiques', teacher: '', room: 'B204', week: 'A', color: undefined });   // jamais le nom du prof
     assert.equal(out[1].subject.length, 40);
-    assert.equal(out[1].teacher.length, 40);
+    assert.equal(out[1].teacher, '');
     assert.equal(out[1].room.length, 20);
     assert.equal(out[1].week, '');
     for (const s of out) assert.match(s.color, /^#[0-9a-fA-F]{6}$/);
     assert.deepEqual(cleanImported('pas une liste'), []);
   });
-  test('les noms en MAJUSCULES de Pronote sont remis au propre', () => {
+  test('les matières en MAJUSCULES de Pronote sont remises au propre, les noms des profs retirés', () => {
     const out = cleanImported([
       { day: 0, start_at: '08:00', end_at: '09:00', subject: 'MATHEMATIQUES', teacher: 'M. DUPONT', room: 'B204' },
       { day: 0, start_at: '09:00', end_at: '10:00', subject: 'ED.PHYSIQUE & SPORT.', teacher: 'MME MARTIN', room: 'GYMNASE' },
@@ -178,10 +178,19 @@ describe('emploi du temps importé par l\'IA (photo / PDF)', async () => {
       { day: 3, start_at: '09:00', end_at: '10:00', subject: 'Physique-chimie (gr. 1)', teacher: 'Mme de la Tour', room: 'LABO 3' },
     ]);
     assert.deepEqual(out.map((s) => [s.subject, s.teacher, s.room]), [
-      ['Mathématiques', 'M. Dupont', 'B204'], ['EPS', 'Mme Martin', 'GYMNASE'], ['Anglais LV1', 'Ms Smith', 'C08'],
-      ['Histoire-Géographie', 'M. Le Goff', 'A1'], ['Physique-chimie (gr. 1)', 'Mme de la Tour', 'LABO 3'],
+      ['Mathématiques', '', 'B204'], ['EPS', '', 'GYMNASE'], ['Anglais LV1', '', 'C08'],
+      ['Histoire-Géographie', '', 'A1'], ['Physique-chimie (gr. 1)', '', 'LABO 3'],
     ]);
     assert.notEqual(out[1].color, '#00d4ff');   // l'EPS n'a pas la couleur de la physique
+  });
+  test('doublons retirés et heures qui se suivent réunies en un seul cours', () => {
+    const out = cleanImported([
+      { day: 0, start_at: '08:00', end_at: '09:00', subject: 'Maths', room: 'B2' },
+      { day: 0, start_at: '09:00', end_at: '10:00', subject: 'Maths', room: 'B2' },
+      { day: 0, start_at: '08:00', end_at: '09:00', subject: 'Maths', room: 'B2' },
+      { day: 0, start_at: '10:00', end_at: '11:00', subject: 'Anglais' },
+    ]);
+    assert.deepEqual(out.map((s) => [s.subject, s.start_at, s.end_at]), [['Maths', '08:00', '10:00'], ['Anglais', '10:00', '11:00']]);
   });
   test('une même matière garde la même couleur', () => {
     const out = cleanImported([
@@ -256,10 +265,104 @@ describe('mots de passe et clés personnelles', () => {
   });
   test('la clé privée stockée sur le serveur est inutilisable sans le mot de passe', async () => {
     const id = await c.createIdentity('mot-de-passe-correct');
-    const stored = { enc_salt: id.encSalt, enc_private_key: id.encPrivateKey, priv_iv: id.privIv };
+    const stored = { enc_salt: id.encSalt, enc_private_key: id.encPrivateKey, priv_iv: id.privIv, kdf_iter: id.kdfIter };
+    assert.deepEqual(id.stored, stored);
+    assert.ok(id.kdfIter >= 600000);   // coût de dérivation enregistré avec la clé
     await assert.rejects(c.unlockIdentity('mauvais-mot-de-passe', stored));
     const priv = await c.unlockIdentity('mot-de-passe-correct', stored);
     assert.equal(priv.extractable, false);   // ne peut pas être exportée, même par un script
+  });
+  test('changer de mot de passe garde la même identité ; une ancienne clé (310 000 itérations) est relevée', async () => {
+    const id = await c.createIdentity('ancien-mot-de-passe');
+    const moved = await c.rewrapIdentity('ancien-mot-de-passe', 'nouveau-mot-de-passe', id.stored);
+    await assert.rejects(c.unlockIdentity('ancien-mot-de-passe', moved));
+    await assert.rejects(c.rewrapIdentity('mauvais', 'x', id.stored));
+    const priv = await c.unlockIdentity('nouveau-mot-de-passe', moved);
+    // même identité : la clé personnelle dérivée avec la clé publique est identique
+    const k1 = await c.personalKey(id.privateKey, id.publicKey, 'test');
+    const k2 = await c.personalKey(priv, id.publicKey, 'test');
+    const enc = await c.encryptJSON(k1, { ok: 1 }, 'aad');
+    assert.deepEqual(await c.decryptJSON(k2, enc.iv, enc.ciphertext, 'aad'), { ok: 1 });
+    // clé stockée avant l'enregistrement du coût (pas de kdf_iter) : 310 000 itérations, à relever
+    assert.equal(c.identityNeedsUpgrade({ ...moved, kdf_iter: undefined }), true);
+    assert.equal(c.identityNeedsUpgrade(moved), false);
+    // une clé chiffrée à l'ancienne (310 000 itérations, sans kdf_iter) s'ouvre toujours, puis se re-chiffre
+    const sc = globalThis.crypto.subtle;
+    const pair = await sc.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(16)), iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const base = await sc.importKey('raw', new TextEncoder().encode('vieux'), 'PBKDF2', false, ['deriveBits']);
+    const bits = await sc.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 310000 }, base, 256);
+    const ek = await sc.importKey('raw', bits, 'AES-GCM', false, ['encrypt']);
+    const legacy = { enc_salt: c.toB64(salt), priv_iv: c.toB64(iv),
+      enc_private_key: c.toB64(await sc.encrypt({ name: 'AES-GCM', iv }, ek, await sc.exportKey('pkcs8', pair.privateKey))) };
+    await c.unlockIdentity('vieux', legacy);
+    assert.equal(c.identityNeedsUpgrade(legacy), true);
+    const upgraded = await c.rewrapIdentity('vieux', 'vieux', legacy);
+    assert.equal(c.identityNeedsUpgrade(upgraded), false);
+    await c.unlockIdentity('vieux', upgraded);
+  });
+  test('changement de mot de passe interrompu : les deux mots de passe ouvrent, puis la copie est nettoyée', async () => {
+    const id = await c.createIdentity('ancien-mot-de-passe');
+    const { during, after: done } = await c.passwordChange('ancien-mot-de-passe', 'nouveau-mot-de-passe', id.stored);
+    await c.unlockIdentity('ancien-mot-de-passe', during);
+    await c.unlockIdentity('nouveau-mot-de-passe', during);
+    await assert.rejects(c.unlockIdentity('mauvais', during));
+    await assert.rejects(c.unlockIdentity('ancien-mot-de-passe', done));
+    assert.equal(done.prev, undefined);
+    assert.equal(during.prev.prev, undefined);
+    assert.equal(await c.tidyIdentity('ancien-mot-de-passe', during), null);   // le compte a gardé l'ancien : on n'y touche pas
+    const tidy = await c.tidyIdentity('nouveau-mot-de-passe', during);
+    assert.equal(tidy.prev, undefined);
+    await c.unlockIdentity('nouveau-mot-de-passe', tidy);
+    await assert.rejects(c.unlockIdentity('ancien-mot-de-passe', tidy));
+    assert.equal(await c.tidyIdentity('nouveau-mot-de-passe', done), null);
+    await assert.rejects(c.passwordChange('mauvais', 'x', id.stored));
+  });
+  test('nouveau mot de passe : assez long, pas dans les plus courants, pas le pseudo', async () => {
+    const { passwordProblem } = await import('../public/js/password.js');
+    for (const p of ['court', 'azertyuiop', 'motdepasse', 'Motdepasse1', 'MotDePasse2026!', 'm0td3passe!', '1234567890', 'aaaaaaaaaaaa', 'Football2025', 'doudou123456', 'azerty123456'])
+      assert.ok(passwordProblem(p), `devrait être refusé : ${p}`);
+    assert.ok(passwordProblem('lea_martin2008', ['lea_martin']));
+    assert.ok(passwordProblem('leamartin.2008', ['leamartin@mail.fr']));
+    for (const p of ['nuage-cactus-vélo', 'Xk9#mP2$vLq8', 'le chat mange 3 pizzas', 'soleil-cactus-tram']) assert.equal(passwordProblem(p, ['lea_martin']), '', p);
+  });
+  test('clé d\'un camarade qui change : repérée, acceptée seulement avec une preuve faite avec la clé de la classe', async () => {
+    const pins = await import('../public/js/pins.js');
+    const classKey = await c.generateClassKey();
+    const other = await c.generateClassKey();
+    const saved = { ...state };
+    Object.assign(state, { cls: { id: 'K', key_epoch: 1 }, classKeys: new Map([[1, classKey]]), me: { id: 'dele', role: 'delegate', status: 'active' }, members: new Map() });
+    const tom = { id: 'tom', status: 'active', public_key: 'CLE-1' };
+    state.members.set('tom', tom);
+    await pins.loadPins('K');
+    assert.equal(pins.keyChanged(tom), false);
+    assert.equal(await pins.keyTrusted(tom), true);      // première fois : retenue
+    const tom2 = { ...tom, public_key: 'CLE-2' };
+    state.members.set('tom', tom2);
+    assert.equal(pins.keyChanged(tom2), true);
+    assert.deepEqual(pins.changedKeys(), [tom2]);
+    const v = await pins.vouchDoc(tom2);
+    assert.equal(await pins.vouchValid(tom2, v), true);
+    assert.equal(await pins.vouchValid({ ...tom2, public_key: 'CLE-3' }, v), false);
+    assert.equal(await pins.vouchValid({ ...tom2, id: 'nina' }, v), false);
+    assert.equal(await pins.vouchValid(tom2, { ...v, by: 'tom' }), false);
+    state.classKeys = new Map([[1, other]]);             // preuve faite sans la clé de la classe (serveur piraté)
+    assert.equal(await pins.vouchValid(tom2, v), false);
+    pins.trustKey(tom2);
+    assert.equal(pins.keyChanged(tom2), false);
+    state.me = { id: 'bob', role: 'student', status: 'active' };
+    assert.equal(await pins.vouchDoc(tom2), null);       // un élève ne se porte pas garant pour la classe
+    await pins.loadPins('AUTRE');
+    assert.equal(pins.keyChanged(tom), false);           // retenue par classe
+    Object.assign(state, saved);
+    pins.forgetPins();
+  });
+  test('empreinte de la clé de classe : propre à la clé, à la classe et au numéro', async () => {
+    const k = await c.generateClassKey();
+    const a = await c.keyCheck(k, 'C', 1);
+    assert.equal(a, await c.keyCheck(k, 'C', 1));
+    assert.equal(a.length, 44);
+    for (const x of [await c.keyCheck(k, 'C', 2), await c.keyCheck(k, 'D', 1), await c.keyCheck(await c.generateClassKey(), 'C', 1)]) assert.notEqual(a, x);
   });
   test('une clé de classe emballée pour Alice ne peut pas être déballée par Bob', async () => {
     const dele = await c.createIdentity('d'), alice = await c.createIdentity('a'), bob = await c.createIdentity('b');
@@ -277,6 +380,15 @@ describe('mots de passe et clés personnelles', () => {
     assert.notEqual(await c.fingerprint(a.publicKey), await c.fingerprint(b.publicKey));
     assert.match(await c.fingerprint(a.publicKey), /^\d{5}( \d{5}){5}$/);
   });
+});
+
+test('brouillons : effacés en quittant (canaux et messages privés), les réglages restent', async () => {
+  const { wipeLocalDrafts } = await import('../public/js/state.js');
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const m = new Map([['cc-draft-c1-messages', 'secret'], ['cc-pm-draft-c1-a_b', 'secret'], ['cc-skin', 'glass'], ['cc-notify', '1']]);
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { get length() { return m.size; }, key: (i) => [...m.keys()][i], removeItem: (k) => m.delete(k) } });
+  try { wipeLocalDrafts(); } finally { if (before) Object.defineProperty(globalThis, 'localStorage', before); else delete globalThis.localStorage; }
+  assert.deepEqual([...m.keys()], ['cc-skin', 'cc-notify']);
 });
 
 describe('Vagues 7 à 9 — profil, cosmos, sécurité', () => {
@@ -316,12 +428,6 @@ describe('Vagues 7 à 9 — profil, cosmos, sécurité', () => {
     ]);
     assert.deepEqual(out.map((p) => [p.subject, p.minutes]), [['Maths', 180], ['SVT', 60]]);
   });
-  test('thème perso : couleurs dérivées valides', async () => {
-    const { buildCustom, mix } = await import('../public/js/theme.js');
-    assert.equal(mix('#000000', '#ffffff', 0.5), '#808080');
-    const t = buildCustom('#ff0000', '#0000ff');
-    for (const col of [...t.planet, ...t.rings, ...t.mine, t.atmo, ...t.nebulae.flat()]) assert.match(col, /^#[0-9a-f]{6}$/);
-  });
   test('nom d\'appareil : seulement le navigateur et le système', async () => {
     const { deviceName } = await import('../public/js/security.js');
     assert.equal(deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1'), 'Safari · iPhone (appli)');
@@ -359,3 +465,92 @@ test('bot de modération : attrape les variantes déguisées, sans bloquer les m
 
 // Firebase (importé par ui.js) garde des connexions ouvertes : on termine proprement.
 after(() => setTimeout(() => process.exit(process.exitCode || 0), 100));
+
+describe('emploi du temps importé depuis un fichier iCal (.ics)', async () => {
+  const { parseIcs, weeklyFromIcs, subjectOf, roomOf } = await import('../public/js/ics.js');
+  const ev = (date, s, e, sum, loc = '') => `BEGIN:VEVENT\r\nDTSTART;TZID=Europe/Paris:${date}T${s}00\r\nDTEND;TZID=Europe/Paris:${date}T${e}00\r\nSUMMARY:${sum}\r\nLOCATION:${loc}\r\nEND:VEVENT\r\n`;
+  test('matière et salle sans le nom du professeur', () => {
+    assert.equal(subjectOf('MATHEMATIQUES - M. DUPONT'), 'MATHEMATIQUES');
+    assert.equal(subjectOf('Cours', 'Matière : SVT\nProfesseur : Mme X'), 'SVT');
+    assert.equal(roomOf('M. Dupont'), '');
+    assert.equal(roomOf('Salle B204, bâtiment B'), 'B204');
+  });
+  test('cours chaque semaine, semaine A/B, cours ponctuels et annulés laissés de côté', () => {
+    let ics = 'BEGIN:VCALENDAR\r\n';
+    ['20300114', '20300121', '20300128', '20300204'].forEach((m, i) => {
+      ics += ev(m, '0800', '1000', 'MATHS - M. DUPONT', 'B204');
+      if (i % 2 === 0) ics += ev(m, '1400', '1500', 'SVT', 'LABO');
+    });
+    ics += ev('20300116', '1000', '1200', 'Sortie musée');
+    ics += 'BEGIN:VEVENT\r\nDTSTART;TZID=Europe/Paris:20300115T080000\r\nDTEND;TZID=Europe/Paris:20300115T090000\r\nSUMMARY:Anglais\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR';
+    const { slots, skipped } = weeklyFromIcs(parseIcs(ics), '2030-01-14');
+    assert.deepEqual(slots.map((s) => [s.day, s.start_at, s.end_at, s.subject, s.room, s.week]),
+      [[0, '08:00', '10:00', 'MATHS', 'B204', ''], [0, '14:00', '15:00', 'SVT', 'LABO', 'A']]);
+    assert.equal(skipped, 1);
+  });
+});
+
+describe('bot de modération : les écrans (guard.js)', async () => {
+  const mod = await import('../public/js/modbot.js');
+  const g = await import('../public/js/guard.js');
+  const { toastError } = await import('../public/js/ui.js');
+  const toasts = () => document.querySelector('.toasts').textContent;
+  test('une insulte est bloquée en la nommant ; la détresse et le message aux délégués ne sont jamais bloqués', async () => {
+    mod.clearStrikes();
+    document.querySelector('.toasts').replaceChildren();
+    assert.equal(await g.allowText('espèce de connard'), false);
+    assert.match(toasts(), /connard/);
+    assert.equal(await g.allowText('bonjour à tous'), true);
+    assert.equal(await g.allowText('il m\'a traité de connard', { mode: 'report' }), true);
+    assert.equal(await g.allowText({ photo: 'data:image/png;base64,AAA' }), true);
+    await assert.rejects(g.mustPass(['ok', 'sale pute']), (err) => err.quiet === true);
+    mod.clearStrikes();
+    document.querySelector('.modal-root').replaceChildren();
+  });
+  test('après plusieurs blocages : petite pause, puis plus rien ne part', async () => {
+    mod.clearStrikes();
+    for (let i = 0; i < 3; i++) await g.allowText('connard');
+    assert.ok(mod.cooldownLeft() > 0);
+    assert.equal(await g.allowText('bonjour'), false);
+    assert.match(toasts(), /Petite pause/);
+    mod.clearStrikes();
+    document.querySelector('.modal-root').replaceChildren();
+  });
+  test('répétition : seulement pour un message vraiment envoyé, jamais pour un formulaire ré-enregistré', async () => {
+    mod.clearStrikes();
+    document.querySelector('.modal-root').replaceChildren();
+    const text = 'Quelqu\'un a les exos de maths pour demain ?';
+    // A send that failed (nothing remembered) can be retried without « L'envoyer quand même ? ».
+    assert.equal(await g.allowText(text, { repeat: true }), true);
+    assert.equal(await g.allowText(text, { repeat: true }), true);
+    // A form (bio, homework…) is never taken for a flood, even after the same chat message went out.
+    g.rememberSent(text);
+    assert.equal(await g.allowText(text), true);
+    assert.equal(document.querySelector('.modal-root').textContent, '');
+    // The same chat message again: the bot asks (here: « Annuler »).
+    globalThis.requestAnimationFrame ||= (f) => setTimeout(f, 0);
+    const pending = g.allowText(text, { repeat: true });
+    await new Promise((r) => setTimeout(r, 0));
+    const cancel = [...document.querySelectorAll('.modal-root button')].find((b) => b.textContent === 'Annuler');
+    assert.ok(cancel, 'la confirmation s\'affiche');
+    cancel.click();
+    assert.equal(await pending, false);
+    document.querySelector('.modal-root').replaceChildren();
+  });
+  test('toastError se tait quand le bot a déjà expliqué', () => {
+    document.querySelector('.toasts').replaceChildren();
+    toastError(g.quietError());
+    assert.equal(document.querySelectorAll('.toasts .toast').length, 0);
+  });
+  test('affichage : mots masqués + puce « Signaler », texte normal intact', () => {
+    assert.equal(g.shown('Bonjour', 100), 'Bonjour');
+    assert.equal(g.shown(42, 100), '');
+    assert.ok(!g.shown('espèce de pute', 100).includes('pute'));
+    assert.equal(g.reportChip('Bonjour', () => {}), null);
+    let reported = 0;
+    const chip = g.reportChip('je vais te tuer', () => { reported++; });
+    const btn = [...chip.querySelectorAll('button')].find((b) => b.textContent === 'Signaler');
+    btn.click();
+    assert.equal(reported, 1);
+  });
+});

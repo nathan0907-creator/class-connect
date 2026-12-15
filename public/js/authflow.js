@@ -5,14 +5,17 @@
 import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, updatePassword, sendPasswordResetEmail, deleteUser, signOut,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, deleteDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { auth, db, synthEmail, isSynthetic, saltEmail, otherSynth, friendly } from './fb.js';
-import { deriveAuthKey, createIdentity, unlockIdentity, storePrivateKey } from './crypto.js';
-import { resetIdentity } from './keyring.js';
+import { deriveAuthKey, createIdentity, unlockIdentity, storePrivateKey, tidyIdentity } from './crypto.js';
+import { resetIdentity, replacePrivate } from './keyring.js';
+import { freshDevice } from './security.js';
+import { passwordProblem, MIN_PASSWORD } from './password.js';
 import { state } from './state.js';
 import { $, $$, h, toast } from './ui.js';
 import { savedPasskey, passkeySupported, unlockPasskey, passkeyError } from './passkey.js';
 import { birthdayPicker, rememberBirthday } from './profiles.js';
+import { badWord } from './modbot.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -22,116 +25,52 @@ const USERNAME_RE = /^[A-Za-z0-9_.-]{3,24}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const COLORS = ['#7c5cff', '#00d4ff', '#ff4fd8', '#ffb547', '#3dffa8', '#ff6b6b', '#5b8cff', '#c77dff'];
 
-// ------------------------------------------------------------ stage (rocket, Earth, Mars)
+// ------------------------------------------------------------ stage: the little status line at the top of the card
+// (a padlock when idle, a spinner while the server answers, a tick when it worked). Each style draws it its own way.
 export class Stage {
   constructor(el) {
     this.el = el;
-    this.rocket = $('.rocket-wrap', el);
-    this.earth = $('.earth-ground', el);
-    this.mars = $('.mars-ground', el);
     this.caption = $('.stage-caption', el);
-    this.burstEl = $('.burst', el);
     this.reset();
   }
-  set(cls, on = true) { this.el.classList.toggle(cls, on); }
-  thrust(v) { this.el.style.setProperty('--thrust', v); }
+  state(name) { this.el.className = `stage ${name}`; }
   say(text) {
     this.caption.classList.remove('show');
     void this.caption.offsetWidth;
     this.caption.textContent = text || '';
     if (text) this.caption.classList.add('show');
   }
-  move(el, from, to, duration, easing) {
-    const anim = el.animate([{ transform: `translateY(${from}px)` }, { transform: `translateY(${to}px)` }],
-      { duration: reduced ? 1 : duration, easing, fill: 'forwards' });
-    return settled(anim, duration);
-  }
   reset() {
-    for (const el of [this.rocket, this.earth, this.mars]) el.getAnimations().forEach((a) => a.cancel());
-    this.el.className = 'stage idle';
-    this.thrust(0);
-    this.say('Prêt au décollage');
+    this.state('idle');
+    this.say('Chiffré de bout en bout');
   }
   async launch(text) {
-    this.set('idle', false);
-    this.say('Allumage des moteurs…');
-    this.thrust(0.45);
-    this.set('smoking');
-    this.set('shake');
+    this.state('working');
+    this.say('Vérification…');
     state.space?.pulse?.();
-    await wait(reduced ? 0 : 750);
+    await wait(reduced ? 0 : 420);
+    this.state('idle');
     this.say(text);
-    this.thrust(1.25);
-    this.set('streak');
-    const up = this.move(this.rocket, 0, -300, 1300, 'cubic-bezier(.5,0,.9,.4)');
-    this.move(this.earth, 0, 240, 1500, 'cubic-bezier(.5,0,.8,.5)');
-    await wait(reduced ? 0 : 450);
-    this.set('smoking', false);
-    this.set('shake', false);
-    await up;
-    this.thrust(0);
-    this.set('streak', false);
-    this.set('cruise');
-    this.say('En orbite');
   }
   async backToPad() {
-    this.set('cruise', false);
-    this.say('Retour à la base');
-    this.thrust(0.8);
-    this.move(this.earth, 240, 0, 1100, 'cubic-bezier(.2,.6,.3,1)');
-    await this.move(this.rocket, -300, 0, 1500, 'cubic-bezier(.15,.7,.3,1)');
-    this.thrust(0);
-    this.set('smoking');
-    await wait(reduced ? 0 : 450);
-    this.set('smoking', false);
-    this.set('idle');
-    this.say('Prêt au décollage');
+    await wait(reduced ? 0 : 180);
+    this.reset();
   }
   async descend(text) {
-    this.set('cruise', false);
+    this.state('working');
     this.say(text);
-    this.move(this.mars, 240, 0, 1200, 'cubic-bezier(.2,.7,.3,1)');
-    this.thrust(1);
-    await this.move(this.rocket, -300, -48, 1700, 'cubic-bezier(.12,.75,.35,1)');
-    this.thrust(0.55);
-    this.set('hovering');
+    await wait(reduced ? 0 : 500);
   }
   async touchdown(text) {
-    this.set('hovering', false);
-    this.thrust(0.4);
-    await this.move(this.rocket, -48, 0, 750, 'cubic-bezier(.4,0,.2,1)');
-    this.thrust(0);
-    this.set('dusting');
-    this.set('landed');
-    this.set('success');
+    this.state('success');
     this.say(text);
-    this.burst();
-    state.space?.pulse?.();
-    await wait(reduced ? 300 : 1900);
+    state.space?.celebrate?.();
+    await wait(reduced ? 300 : 1100);
   }
   async abort() {
-    this.set('hovering', false);
-    this.say('Atterrissage annulé');
-    this.thrust(1.25);
-    this.move(this.mars, 0, 240, 1000, 'ease-in');
-    await this.move(this.rocket, -48, -300, 900, 'cubic-bezier(.5,0,.9,.4)');
-    this.thrust(0);
-    this.set('cruise');
-    this.say('En orbite');
-  }
-  burst() {
-    if (reduced) return;
-    const colors = ['#3dffa8', '#00d4ff', '#ffcf6b', '#ff4fd8', '#ffffff'];
-    for (let i = 0; i < 28; i++) {
-      const p = h('i', { style: { background: colors[i % colors.length] } });
-      this.burstEl.append(p);
-      const a = (i / 28) * Math.PI * 2 + Math.random() * 0.3;
-      const d = 50 + Math.random() * 80;
-      p.animate([
-        { transform: 'translate(0, 0) scale(1)', opacity: 1 },
-        { transform: `translate(${Math.cos(a) * d}px, ${Math.sin(a) * d * 0.7}px) scale(0)`, opacity: 0 },
-      ], { duration: 900 + Math.random() * 500, easing: 'cubic-bezier(.1,.8,.3,1)' }).finished.then(() => p.remove());
-    }
+    await wait(reduced ? 0 : 200);
+    this.state('idle');
+    this.say('Réessaie');
   }
 }
 
@@ -140,11 +79,9 @@ async function lookup(identifier) {
   if (identifier.includes('@')) {
     if (!EMAIL_RE.test(identifier) || isSynthetic(identifier.toLowerCase())) throw new Error('Adresse e-mail invalide');
     const email = identifier.toLowerCase();
-    // Accounts register their e-mail in /emails so the site knows whether to log in or sign up.
-    const known = await getDoc(doc(db, 'emails', email)).then((s) => s.exists()).catch(() => false);
-    return known
-      ? { mode: 'login', authEmail: email, label: identifier }
-      : { mode: 'register', email, username: null, label: identifier };
+    // The site never says whether an address has an account (anyone could check a pupil's): the password is asked, with
+    // a button to create an account instead.
+    return { mode: 'login', authEmail: email, label: identifier, maybeNew: true };
   }
   if (!USERNAME_RE.test(identifier)) throw new Error('Pseudo : 3 à 24 caractères (lettres, chiffres, _ . -)');
   const snap = await getDoc(doc(db, 'usernames', identifier.toLowerCase()));
@@ -155,7 +92,7 @@ async function lookup(identifier) {
   return { mode: 'login', authEmail, label: identifier };
 }
 
-async function createAccount({ username, password, email }) {
+export async function createAccount({ username, password, email }) {
   const authEmail = (email || synthEmail(username)).toLowerCase();
   const [authKey, identity] = await Promise.all([deriveAuthKey(saltEmail(authEmail), password), createIdentity(password)]);
   const cred = await createUserWithEmailAndPassword(auth, authEmail, authKey);
@@ -168,13 +105,12 @@ async function createAccount({ username, password, email }) {
       username: username.toLowerCase(), display_name: username, color: COLORS[Math.floor(Math.random() * COLORS.length)],
       public_key: identity.publicKey, class_id: null, role: 'student', status: 'none', created_at: serverTimestamp(),
     });
-    batch.set(doc(db, 'private', uid), { enc_salt: identity.encSalt, enc_private_key: identity.encPrivateKey, priv_iv: identity.privIv });
+    batch.set(doc(db, 'private', uid), identity.stored);
     await batch.commit();
   } catch (err) {
     await deleteUser(cred.user).catch(() => {});
     throw err.code === 'permission-denied' ? new Error('Ce pseudo vient d\'être pris, choisis-en un autre') : err;
   }
-  if (!isSynthetic(authEmail)) await setDoc(doc(db, 'emails', authEmail), { uid }).catch(() => {});
   state.privateKey = identity.privateKey;
   await storePrivateKey(uid, identity.privateKey);
 }
@@ -183,7 +119,7 @@ async function createAccount({ username, password, email }) {
  * Signs in with the password-derived key. If that fails, the password may have been reset by
  * e-mail (Firebase then stores the raw password): accept it once, re-harden it and regenerate keys.
  */
-async function signIn(authEmail, password) {
+export async function signIn(authEmail, password, { quick = false } = {}) {
   const derived = await deriveAuthKey(saltEmail(authEmail), password);
   const refused = (err) => ['auth/invalid-credential', 'auth/wrong-password', 'auth/invalid-login-credentials', 'auth/user-not-found'].includes(err.code);
   let cred;
@@ -202,24 +138,35 @@ async function signIn(authEmail, password) {
   if (!cred) {
     // Real e-mail: the password may have just been reset by e-mail (raw password): accepted once, then re-hardened.
     cred = await signInWithEmailAndPassword(auth, authEmail, password).catch(() => { throw firstErr; });
-    await updatePassword(cred.user, derived);
     wasReset = true;
   }
   const uid = cred.user.uid;
-  // Accounts created before the e-mail index existed get registered on their next login.
-  if (!isSynthetic(authEmail)) setDoc(doc(db, 'emails', authEmail), { uid }).catch(() => {});
+  // Old e-mail index (it told anyone whether an address had an account): my entry is erased.
+  if (!isSynthetic(authEmail)) deleteDoc(doc(db, 'emails', authEmail)).catch(() => {});
+  // Password typed again: a device disconnected remotely is registered as a new one (a quick login stays blocked).
+  if (!quick) await freshDevice(uid).catch(() => {});
   const priv = await getDoc(doc(db, 'private', uid));
-  if (wasReset || !priv.exists()) {
-    if (await resetIdentity(uid, password)) {
+  if (!priv.exists() && priv.metadata.fromCache) throw new Error('Serveur injoignable, vérifie ta connexion');
+  const stored = priv.data();
+  let key = null;
+  if (stored) key = await unlockIdentity(password, stored).catch(() => null);
+  // Reset by e-mail, and the new password isn't the old one: the old keys are lost, new ones are made. The account's
+  // password is hardened only afterwards: stopped half-way, the next login simply starts again.
+  if (!key && (wasReset || !stored)) {
+    const again = await resetIdentity(uid, password);
+    if (wasReset) await updatePassword(cred.user, derived);
+    if (again === 'check') {
+      toast('Tes clés ont changé. Pour retrouver les messages, demande à quelqu\'un de la classe de comparer ton numéro de sécurité (Classe → Membres → « Empreinte »).', 'info', 14000);
+    } else if (again) {
       toast('Mot de passe changé : par sécurité, un délégué doit revalider ton accès à la classe.', 'info', 10000);
     }
     return { reset: true };
   }
-  try {
-    state.privateKey = await unlockIdentity(password, priv.data());
-  } catch {
-    throw new Error('Impossible de déchiffrer tes clés avec ce mot de passe');
-  }
+  if (!key) throw new Error('Impossible de déchiffrer tes clés avec ce mot de passe');
+  if (wasReset) await updatePassword(cred.user, derived);
+  state.privateKey = key;
+  // Older (cheaper) password derivation, or leftovers of a password change: encrypted again, same identity.
+  tidyIdentity(password, stored).then((next) => next && replacePrivate(uid, stored, next)).catch(() => {});
   await storePrivateKey(uid, state.privateKey);
   return { reset: false };
 }
@@ -258,26 +205,32 @@ export function initAuthFlow({ onSuccess }) {
     if (focus) setTimeout(() => focus.focus(), 250);
   }
 
-  /** The typed pseudo flies into the rocket and vanishes. */
-  function cargo(input) {
-    if (reduced || !input.value) return Promise.resolve();
-    const from = input.getBoundingClientRect();
-    const to = stage.rocket.getBoundingClientRect();
-    const tag = h('div.cargo', input.value);
-    document.body.append(tag);
-    Object.assign(tag.style, { left: from.left + 12 + 'px', top: from.top + from.height / 2 - 16 + 'px' });
-    const dx = to.left + to.width / 2 - (from.left + 12) - 30;
-    const dy = to.top + to.height * 0.4 - (from.top + from.height / 2);
-    input.classList.add('vanish');
-    const anim = tag.animate([
-      { transform: 'translate(0,0) scale(1)', opacity: 1, filter: 'blur(0)' },
-      { transform: `translate(${dx * 0.6}px, ${dy * 0.5 - 30}px) scale(.8)`, opacity: 1, offset: 0.55 },
-      { transform: `translate(${dx}px, ${dy}px) scale(.1)`, opacity: 0, filter: 'blur(2px)' },
-    ], { duration: 800, easing: 'cubic-bezier(.4,0,.2,1)' });
-    return settled(anim, 800).then(() => tag.remove());
-  }
-
   const botLike = (form) => form.elements.website?.value || Date.now() - shownAt < 800;
+
+  /** Sign-up step: started with an e-mail → ask for a pseudo; started with a pseudo → offer the optional e-mail. */
+  function registerFields() {
+    const pass = forms['reg-pass'];
+    $$('[data-only="pseudo"]', pass).forEach((el) => { el.hidden = !!ctx.username; });
+    $$('[data-only="email"]', pass).forEach((el) => { el.hidden = !!ctx.email; });
+    $('[data-back]', pass).textContent = ctx.username ? '← Changer de pseudo' : '← Changer d\'adresse';
+  }
+  /** Password step: with an e-mail we can't tell whether the account exists, so creating one is offered too. */
+  function loginFields() {
+    const pass = forms['login-pass'];
+    $('[data-hello]', pass).textContent = ctx.maybeNew ? 'Bonjour,' : 'Content de te revoir,';
+    $('[data-new-account]', pass).hidden = !ctx.maybeNew;
+  }
+  $('[data-new-account]', card).addEventListener('click', () => {
+    if (card.classList.contains('locked') || !ctx.maybeNew) return;
+    ctx = { mode: 'register', email: ctx.authEmail, username: null, label: ctx.label };
+    const pass = forms['reg-pass'];
+    pass.elements.username.value = ctx.email;
+    $('[data-pilot]', pass).textContent = ctx.label;
+    registerFields();
+    error('');
+    info('');
+    go('reg-pass');
+  });
 
   // Step 1 — pseudo or e-mail
   forms.id.addEventListener('submit', async (e) => {
@@ -285,7 +238,7 @@ export function initAuthFlow({ onSuccess }) {
     const input = forms.id.elements.identifier;
     const value = input.value.trim();
     if (!value) return error('Entre ton pseudo ou ton adresse e-mail');
-    if (botLike(forms.id)) return error('Doucement, pilote… réessaie.');
+    if (botLike(forms.id)) return error('Doucement… réessaie.');
     error('');
     lock(true);
     try {
@@ -298,24 +251,17 @@ export function initAuthFlow({ onSuccess }) {
     const pass = forms[target];
     pass.elements.username.value = ctx.mode === 'login' ? ctx.label : (ctx.username || ctx.email).toLowerCase();
     $('[data-pilot]', pass).textContent = ctx.label;
-    if (ctx.mode === 'register') {
-      // Started with an e-mail → ask for a pseudo; started with a pseudo → offer the optional e-mail.
-      $$('[data-only="pseudo"]', pass).forEach((el) => { el.hidden = !!ctx.username; });
-      $$('[data-only="email"]', pass).forEach((el) => { el.hidden = !!ctx.email; });
-      $('[data-back]', pass).textContent = ctx.username ? '← Changer de pseudo' : '← Changer d\'adresse';
-    }
+    if (ctx.mode === 'register') registerFields(); else loginFields();
     card.classList.add('launching');
     try {
-      await Promise.all([cargo(input), stage.launch(ctx.mode === 'login' ? 'Décollage !' : 'Nouveau pilote : décollage !')]);
+      await stage.launch(ctx.maybeNew ? 'Adresse notée' : ctx.mode === 'login' ? 'Compte trouvé' : 'Nouveau compte');
     } catch (err) {
       stage.reset();
-      input.classList.remove('vanish');
       lock(false);
       return error(friendly(err));
     } finally {
       card.classList.remove('launching');
     }
-    input.classList.remove('vanish');
     lock(false);
     go(target);
   });
@@ -338,8 +284,9 @@ export function initAuthFlow({ onSuccess }) {
   const loginPass = forms['login-pass'];
   regPass.elements.password.addEventListener('input', () => {
     const p = regPass.elements.password.value;
-    const score = [p.length >= 8, p.length >= 12, /[A-Z]/.test(p) && /[a-z]/.test(p), /\d/.test(p), /[^A-Za-z0-9]/.test(p)].filter(Boolean).length;
+    let score = [p.length >= MIN_PASSWORD, p.length >= 14, /[A-Z]/.test(p) && /[a-z]/.test(p), /\d/.test(p), /[^A-Za-z0-9]/.test(p)].filter(Boolean).length;
     const bar = $('.strength', regPass);
+    if (p && passwordProblem(p, [ctx.username, ctx.email])) score = Math.min(score, 1);
     bar.style.setProperty('--s', score / 5);
     bar.dataset.level = score <= 2 ? 'weak' : score <= 3 ? 'ok' : 'strong';
     $('.strength-label', regPass).textContent = p ? ['Très faible', 'Faible', 'Faible', 'Correct', 'Solide', 'Excellent'][score] : '';
@@ -376,6 +323,7 @@ export function initAuthFlow({ onSuccess }) {
     ctx = { mode: 'login', authEmail, label };
     loginPass.elements.username.value = label;
     $('[data-pilot]', loginPass).textContent = label;
+    loginFields();
     go('login-pass', { back: true });
     info(message);
   }
@@ -386,14 +334,17 @@ export function initAuthFlow({ onSuccess }) {
   regPass.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = regPass.elements;
-    if (botLike(regPass)) return error('Doucement, pilote… réessaie.');
+    if (botLike(regPass)) return error('Doucement… réessaie.');
     let birthday = '';
     try { birthday = bday.value(); } catch (err) { return error(err.message); }
     const username = ctx.username || f.pseudo.value.trim();
     if (!USERNAME_RE.test(username)) return error('Pseudo : 3 à 24 caractères (lettres, chiffres, _ . -)');
-    if (f.password.value.length < 8) return error('Mot de passe : 8 caractères minimum');
+    // 🤖 The pseudo is permanent and shown to the whole class as @pseudo: no insult, even a mild one.
+    if (badWord(username)) return error('🤖 Ce pseudo contient un mot vulgaire ou blessant. Il sera visible par toute la classe et ne pourra plus être changé : choisis-en un autre 🙂');
     if (f.password.value !== f.confirm.value) return error('Les mots de passe ne correspondent pas');
     const email = ctx.email || f.email.value.trim();
+    const weak = passwordProblem(f.password.value, [username, email]);
+    if (weak) return error(weak);
     if (email && (!EMAIL_RE.test(email) || isSynthetic(email.toLowerCase()))) return error('Adresse e-mail invalide');
     if (!f.terms.checked) return error('Accepte les CGU et la politique de confidentialité pour continuer');
     if (!ctx.username) {
@@ -402,7 +353,7 @@ export function initAuthFlow({ onSuccess }) {
     }
     error('');
     const ok = await land(createAccount({ username, password: f.password.value, email }), {
-      descending: 'Cap sur Mars…', success: 'Compte créé !', busyText: 'Création du compte…', step: 'reg-pass',
+      descending: 'Création du compte…', success: 'Compte créé !', busyText: 'Création du compte…', step: 'reg-pass',
       onError: (err) => {
         if (err.code !== 'auth/email-already-in-use') return false;
         toLogin(email.toLowerCase(), email, 'Un compte existe déjà avec cette adresse : entre ton mot de passe pour te connecter.');
@@ -429,6 +380,12 @@ export function initAuthFlow({ onSuccess }) {
     });
     const ok = await land(task, {
       descending: 'Connexion en cours…', success: 'Connexion réussie', busyText: 'Connexion en cours…', step: 'login-pass',
+      onError: (err) => {
+        if (!ctx.maybeNew || !['auth/invalid-credential', 'auth/wrong-password', 'auth/invalid-login-credentials', 'auth/user-not-found'].includes(err.code)) return false;
+        go('login-pass', { back: true });
+        error('Adresse ou mot de passe incorrect. Pas encore de compte ? Touche « Créer un compte avec cette adresse ».');
+        return true;
+      },
     });
     if (ok) loginPass.reset();
   });
@@ -447,7 +404,7 @@ export function initAuthFlow({ onSuccess }) {
     let creds;
     try { creds = await unlockPasskey(); } catch (err) { return error(passkeyError(err)); }
     ctx = { mode: 'login', authEmail: creds.authEmail, label: creds.label };
-    await land(signIn(creds.authEmail, creds.password), {
+    await land(signIn(creds.authEmail, creds.password, { quick: true }), {
       descending: 'Connexion rapide…', success: 'Connexion réussie', busyText: 'Connexion en cours…', step: 'id',
       onError: (err) => {
         if (!['auth/invalid-credential', 'auth/wrong-password', 'auth/invalid-login-credentials'].includes(err.code)) return false;

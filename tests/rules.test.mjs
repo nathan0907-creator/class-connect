@@ -6,8 +6,9 @@ import path from 'node:path';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import {
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection, collectionGroup, query, where, orderBy,
-  writeBatch, serverTimestamp, Timestamp, deleteField, Bytes,
+  writeBatch, serverTimestamp, Timestamp, deleteField, Bytes, arrayUnion, arrayRemove, increment,
 } from 'firebase/firestore';
+import { speciesAt } from '../public/js/creatures.js';
 
 const root = path.resolve(import.meta.dirname, '..');
 let env;
@@ -40,6 +41,21 @@ function postMessage(db, uid, channel = 'messages', extra = {}, rateUid = uid) {
   return b.commit();
 }
 
+/** A new document of a counted collection, written like public/js/quota.js: document + daily counter in one batch. */
+async function counted(uid, col, id, data, { name, ...extra } = {}) {
+  const file = col === 'chunks';
+  const key = name ?? (file ? id : `${col}/${id}`);
+  const send = (write) => {
+    const db = as(uid);
+    const b = writeBatch(db);
+    b.set(c(db, C1, col, id), data);
+    write(b, c(db, C1, 'quota', uid));
+    return b.commit();
+  };
+  return send((b, q) => b.update(q, { ...(file ? { files: increment(1), file: key } : { posts: increment(1), post: key }), ...extra }))
+    .catch(() => send((b, q) => b.set(q, { start: serverTimestamp(), files: file ? 1 : 0, posts: file ? 0 : 1, file: file ? key : '', post: file ? '' : key, ...extra })));
+}
+
 before(async () => {
   env = await initializeTestEnvironment({
     projectId: 'demo-classconnect',
@@ -56,7 +72,10 @@ beforeEach(async () => {
     for (const [uid, u] of Object.entries(USERS)) {
       await setDoc(doc(db, 'users', uid), {
         username: uid, display_name: uid, color: '#7c5cff', public_key: PK, created_at: now,
-        trusted: false, principal: false, invite_code: null, ...u,
+        trusted: false, principal: false, invite_code: null,
+        // Most accounts have already used « Fermer mes autres sessions » (the longest path through the rules: the limit of
+        // 1000 expressions must hold for them too); bob and prof are older accounts without the field.
+        ...(['bob', 'prof', 'newbie'].includes(uid) ? {} : { sessions_after: 0 }), ...u,
       });
       await setDoc(doc(db, 'usernames', uid), { uid, email: uid + SYNTH });
       await setDoc(doc(db, 'private', uid), { enc_salt: 'S', enc_private_key: 'K'.repeat(40), priv_iv: 'V' });
@@ -448,12 +467,12 @@ describe('NIVEAU 3 — attaques poussées', () => {
       await assertFails(postMessage(as('alice'), 'alice', 'staff_messages', { kind: 'alert' }));
     });
     test('alertes « prof absent » : chacun prévient, personne ne signe à la place d\'un autre', async () => {
-      await assertSucceeds(addDoc(collection(as('alice'), 'classes', C1, 'alerts'), alert('alice')));
-      await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'alerts'), alert('bob')));
-      await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'alerts'), alert('alice', { kind: 'fete' })));
-      await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'alerts'), alert('alice', { date: 'demain' })));
-      await assertFails(addDoc(collection(as('eve'), 'classes', C1, 'alerts'), alert('eve')));
-      await assertFails(addDoc(collection(as('pend'), 'classes', C1, 'alerts'), alert('pend')));
+      await assertSucceeds(counted('alice', 'alerts', 'n1', alert('alice')));
+      await assertFails(counted('alice', 'alerts', 'n2', alert('bob')));
+      await assertFails(counted('alice', 'alerts', 'n2', alert('alice', { kind: 'fete' })));
+      await assertFails(counted('alice', 'alerts', 'n2', alert('alice', { date: 'demain' })));
+      await assertFails(counted('eve', 'alerts', 'n3', alert('eve')));
+      await assertFails(counted('pend', 'alerts', 'n4', alert('pend')));
     });
     test('une alerte ne peut être retirée que par son auteur ou l\'équipe (délégués, profs)', async () => {
       await env.withSecurityRulesDisabled((ctx) => setDoc(c(ctx.firestore(), C1, 'alerts', 'a1'), { ...alert('alice'), created_at: Timestamp.now() }));
@@ -489,10 +508,20 @@ describe('NIVEAU 3 — attaques poussées', () => {
       await assertFails(postMessage(as('depu'), 'depu', 'messages', { expire_at: Timestamp.fromMillis(Date.now() - 1000) }));
       await env.withSecurityRulesDisabled((ctx) => setDoc(c(ctx.firestore(), C1, 'messages', 'eph'), { user_id: 'alice', epoch: 1, ...enc, pinned: false, created_at: Timestamp.now(), expire_at: Timestamp.fromMillis(Date.now() - 864e5) }));
       await assertFails(deleteDoc(c(as('dele'), C1, 'messages', 'eph')));
+      // Once the 30 days are over, any member's device may erase it (not only a moderator's), but nobody outside the channel.
+      await env.withSecurityRulesDisabled((ctx) => updateDoc(c(ctx.firestore(), C1, 'messages', 'eph'), { expire_at: Timestamp.fromMillis(Date.now() - 31 * 864e5) }));
+      await assertFails(deleteDoc(c(as('prof'), C1, 'messages', 'eph')));
+      await assertSucceeds(getDocs(query(collection(as('bob'), 'classes', C1, 'messages'), where('expire_at', '<', Timestamp.fromMillis(Date.now() - 30 * 864e5)))));
+      await assertSucceeds(deleteDoc(c(as('bob'), C1, 'messages', 'eph')));
     });
     test('messages programmés : invisibles pour les autres, jamais au nom d\'un autre', async () => {
       const sched = (uid, extra = {}) => ({ user_id: uid, channel: 'messages', epoch: 1, ...enc, send_at: Timestamp.fromMillis(Date.now() + 3600e3), created_at: serverTimestamp(), ...extra });
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'scheduled', 's1'), sched('alice')));
+      // the app writes the anti-spam document in the same batch (slow mode and mute apply to scheduled messages too)
+      const db = as('alice');
+      const b = writeBatch(db);
+      b.set(c(db, C1, 'scheduled', 's1'), sched('alice'));
+      b.set(c(db, C1, 'rate', 'alice'), { last: serverTimestamp() });
+      await assertSucceeds(b.commit());
       await assertFails(setDoc(c(as('alice'), C1, 'scheduled', 's2'), sched('bob')));
       await assertFails(setDoc(c(as('alice'), C1, 'scheduled', 's3'), sched('alice', { channel: 'staff_messages' })));
       await assertFails(setDoc(c(as('alice'), C1, 'scheduled', 's4'), sched('alice', { channel: 'announcements' })));
@@ -504,9 +533,9 @@ describe('NIVEAU 3 — attaques poussées', () => {
     });
     test('stickers : ajoutés par les membres, supprimés par leur auteur ou l\'équipe', async () => {
       const st = { by: 'alice', epoch: 1, ...enc, created_at: serverTimestamp() };
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'stickers', 'st1'), st));
-      await assertFails(setDoc(c(as('bob'), C1, 'stickers', 'st2'), st));
-      await assertFails(setDoc(c(as('eve'), C1, 'stickers', 'st3'), { ...st, by: 'eve' }));
+      await assertSucceeds(counted('alice', 'stickers', 'st1', st));
+      await assertFails(counted('bob', 'stickers', 'st2', st));
+      await assertFails(counted('eve', 'stickers', 'st3', { ...st, by: 'eve' }));
       await assertFails(deleteDoc(c(as('bob'), C1, 'stickers', 'st1')));
       await assertSucceeds(deleteDoc(c(as('dele'), C1, 'stickers', 'st1')));
     });
@@ -514,19 +543,328 @@ describe('NIVEAU 3 — attaques poussées', () => {
       await assertSucceeds(updateDoc(c(as('alice'), C1, 'messages', 'm1'), { 'reactions.alice': '🫡' }));
       await assertFails(updateDoc(c(as('alice'), C1, 'messages', 'm1'), { 'reactions.alice': 'message secret' }));
     });
-    test('XP et badges : chacun écrit seulement ses propres compteurs', async () => {
-      const st = { xp: 10, streak: 1, best_streak: 1, last_day: 100, week: 14, w: {}, total: {}, badges: [], updated_at: serverTimestamp() };
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'stats', 'alice'), st));
-      await assertFails(setDoc(c(as('alice'), C1, 'stats', 'bob'), st));
-      await assertFails(setDoc(c(as('alice'), C1, 'stats', 'alice'), { ...st, xp: -5 }));
-      await assertFails(setDoc(c(as('alice'), C1, 'stats', 'alice'), { ...st, admin: true }));
-      await assertFails(getDoc(c(as('eve'), C1, 'stats', 'alice')));
+    describe('XP et badges (anti-triche, design/specs/xp-audit-verifie.md)', () => {
+      // Jour du serveur (UTC) compté depuis le 1er janvier 2020, comme dayIndex() de l'appli (la règle accepte ±1 jour).
+      const DAY = Math.floor(Date.now() / 864e5) - 18262;
+      const WEEK = Math.floor((DAY + 2) / 7);
+      const base = (extra = {}) => ({ xp: 0, streak: 0, best_streak: 0, last_day: 0, week: WEEK, w: {}, total: {}, today: {}, badges: [], xp_day: DAY, day_xp: 0, ...extra });
+      const ref = (db, uid = 'alice') => c(db, C1, 'stats', uid);
+      /** Document déjà en base, écrit il y a 10 s (la règle veut 3 s entre deux écritures). */
+      const seed = (extra = {}, uid = 'alice') => env.withSecurityRulesDisabled((ctx) =>
+        setDoc(ref(ctx.firestore(), uid), { ...base(extra), updated_at: Timestamp.fromMillis(Date.now() - 10000) }));
+      /** Écriture complète, comme la transaction de stats.js. */
+      const write = (data, uid = 'alice', who = uid) => setDoc(ref(as(who), uid), { ...data, updated_at: serverTimestamp() });
+
+      test('chacun crée seulement ses propres compteurs, et petits au départ', async () => {
+        const st = base({ xp: 6, streak: 1, best_streak: 1, last_day: DAY, day_xp: 6 });
+        await assertFails(write(st, 'bob', 'alice'));
+        await assertFails(write({ ...st, xp: -5, day_xp: -5 }));
+        await assertFails(write({ ...st, admin: true }));
+        await assertFails(write({ ...st, xp: 5000, day_xp: 5000 }));                       // création énorme
+        await assertFails(write({ ...st, streak: 30, best_streak: 30 }));                   // série inventée
+        await assertFails(write({ ...st, total: { messages: 1000 }, today: { messages: 1000 }, badges: ['first', 'chatty', 'legend'] }));
+        await assertFails(write({ ...st, badges: ['xp10000'] }));                            // badge non mérité
+        await assertFails(write({ ...st, last_day: DAY + 3 }));                              // date dans le futur
+        await assertFails(write(st, 'pend'));                                                // pas encore validé
+        await assertSucceeds(write(st));
+        await assertFails(getDoc(ref(as('eve'))));
+        await assertSucceeds(getDoc(ref(as('bob'))));
+      });
+      test('l\'XP ne fait que monter : +300 au plus par écriture', async () => {
+        const cur = base({ xp: 500, streak: 2, best_streak: 2, last_day: DAY, day_xp: 100 });
+        await seed(cur);
+        await assertFails(write({ ...cur, xp: 801, day_xp: 401 }));                          // +301
+        await assertFails(write({ ...cur, xp: 400, day_xp: 0 }));                            // l'XP baisse
+        await assertFails(write({ ...cur, xp: 600, day_xp: 100 }));                          // compteur du jour pas mis à jour
+        await assertFails(write({ ...cur, xp: 600, xp_day: DAY - 5, day_xp: 100 }));         // revenir à un jour passé pour un nouveau quota
+        await assertSucceeds(write({ ...cur, xp: 800, day_xp: 400 }));                       // +300
+      });
+      test('pas plus de 1 000 XP par jour', async () => {
+        const cur = base({ xp: 2000, streak: 2, best_streak: 2, last_day: DAY, day_xp: 900 });
+        await seed(cur);
+        await assertFails(write({ ...cur, xp: 2101, day_xp: 1001 }));
+        await assertFails(write({ ...cur, xp: 2101, xp_day: DAY + 3, day_xp: 101 }));       // un « nouveau jour » dans le futur
+        await assertSucceeds(write({ ...cur, xp: 2100, day_xp: 1000 }));
+      });
+      test('au moins 3 s entre deux écritures', async () => {
+        const cur = base({ xp: 100, streak: 1, best_streak: 1, last_day: DAY, day_xp: 10 });
+        await seed(cur);
+        await assertSucceeds(write({ ...cur, xp: 102, day_xp: 12, total: { messages: 1 }, today: { messages: 1 } }));
+        await assertFails(write({ ...cur, xp: 104, day_xp: 14, total: { messages: 2 }, today: { messages: 2 } }));
+      });
+      test('la série suit la date du serveur : +1 seulement depuis la veille, jamais dans le futur', async () => {
+        const cur = base({ xp: 100, streak: 4, best_streak: 6, last_day: DAY - 1, xp_day: DAY - 1, day_xp: 30 });
+        await seed(cur);
+        const visit = { xp: 110, xp_day: DAY, day_xp: 10 };
+        await assertFails(write({ ...cur, ...visit, last_day: DAY + 2, streak: 5 }));       // jour dans le futur
+        await assertFails(write({ ...cur, ...visit, last_day: DAY, streak: 6 }));           // série +2
+        await assertFails(write({ ...cur, ...visit, last_day: DAY, streak: 5, best_streak: 7 }));   // record inventé
+        await assertFails(write({ ...cur, ...visit, last_day: DAY - 2, streak: 1 }));       // retour en arrière
+        await assertSucceeds(write({ ...cur, ...visit, last_day: DAY, streak: 5 }));
+      });
+      test('une date enregistrée dans le futur (horloge fausse) se répare, sans garder la série', async () => {
+        const cur = base({ xp: 300, streak: 9, best_streak: 9, last_day: DAY + 5, xp_day: DAY + 5, day_xp: 200, week: WEEK + 2 });
+        await seed(cur);
+        await assertFails(write({ ...cur, xp: 302, day_xp: 202, total: { messages: 1 }, today: { messages: 1 } }));   // rester dans le futur
+        await assertFails(write({ ...cur, xp: 306, last_day: DAY, streak: 10, xp_day: DAY, day_xp: 6, week: WEEK }));  // la série continue
+        await assertSucceeds(write({ ...cur, xp: 306, last_day: DAY, streak: 1, xp_day: DAY, day_xp: 6, week: WEEK }));
+      });
+      test('chaque activité compte au plus 2 fois par jour (question du jour : une fois)', async () => {
+        const cur = base({ xp: 100, streak: 1, best_streak: 1, last_day: DAY, day_xp: 20, total: { qotd: 3, messages: 41 }, today: { qotd: 1, messages: 1 } });
+        await seed(cur);
+        await assertFails(write({ ...cur, xp: 110, day_xp: 30, total: { qotd: 4, messages: 41 }, today: { qotd: 2, messages: 1 } }));   // 2e question du jour
+        await assertFails(write({ ...cur, xp: 110, day_xp: 30, total: { qotd: 4, messages: 41 }, today: { qotd: 1, messages: 1 } }));   // compteur du jour faussé
+        await assertFails(write({ ...cur, xp: 104, day_xp: 24, total: { qotd: 3, messages: 43 }, today: { qotd: 1, messages: 3 } }));   // 3 messages
+        await assertFails(write({ ...cur, xp: 100, total: { qotd: 3, messages: 40 }, today: { qotd: 1, messages: 0 } }));                // un compteur qui baisse
+        await assertSucceeds(write({ ...cur, xp: 102, day_xp: 22, total: { qotd: 3, messages: 42 }, today: { qotd: 1, messages: 2 } }));
+      });
+      test('au plus 2 sortes d\'activités et 1 nouveau badge par écriture (Firestore : 1 000 expressions par requête)', async () => {
+        const cur = base({ xp: 100, streak: 1, best_streak: 1, last_day: DAY, day_xp: 10, total: { messages: 9, reactions: 19 }, badges: ['first'] });
+        await seed(cur);
+        await assertFails(write({ ...cur, xp: 108, day_xp: 18, total: { messages: 10, reactions: 20, voice: 1 }, today: { messages: 1, reactions: 1, voice: 1 } }));   // 3 sortes
+        await assertFails(write({ ...cur, xp: 106, day_xp: 16, total: { messages: 9, reactions: 20, voice: 1 }, today: { reactions: 1, voice: 1 },
+          badges: ['first', 'react', 'voice'] }));                                                                                                   // 2 badges d'un coup
+        await assertSucceeds(write({ ...cur, xp: 106, day_xp: 16, total: { messages: 9, reactions: 20, voice: 1 }, today: { reactions: 1, voice: 1 },
+          badges: ['first', 'react'] }));
+      });
+      test('l\'écriture légitime la plus lourde passe (nouveau jour et semaine, série, 2 activités, 1 badge)', async () => {
+        const all = (v) => Object.fromEntries(['messages', 'voice', 'reactions', 'votes', 'qotd', 'compliments', 'quizzes', 'games', 'cards', 'pomodoros'].map((x) => [x, v]));
+        const had = ['first', 'chatty', 'voice', 'react', 'voter', 'thinker', 'kind', 'reviser', 'gamer', 'memory', 'focus'];
+        const cur = base({ xp: 900, streak: 6, best_streak: 6, last_day: DAY - 1, xp_day: DAY - 1, day_xp: 300, week: WEEK - 1, w: all(4), total: all(50), today: all(1), badges: had });
+        await seed(cur);
+        await assertSucceeds(write({ ...cur, xp: 982, streak: 7, best_streak: 7, last_day: DAY, xp_day: DAY, day_xp: 82, week: WEEK, w: { quizzes: 2, pomodoros: 2 },
+          total: { ...all(50), quizzes: 52, pomodoros: 52 }, today: { quizzes: 2, pomodoros: 2 }, badges: [...had, 'streak7'] }));
+      });
+      test('un nouveau jour remet les plafonds à zéro', async () => {
+        const cur = base({ xp: 100, streak: 1, best_streak: 1, last_day: DAY - 1, xp_day: DAY - 1, day_xp: 500, total: { qotd: 1 }, today: { qotd: 1 } });
+        await seed(cur);
+        const next = { ...cur, xp: 117, last_day: DAY, streak: 2, best_streak: 2, xp_day: DAY, day_xp: 17, total: { qotd: 2 } };
+        await assertFails(write({ ...next, today: { qotd: 2 } }));   // le compteur d'hier continuerait
+        await assertSucceeds(write({ ...next, today: { qotd: 1 } }));
+      });
+      test('un badge non mérité est refusé, un badge mérité accepté', async () => {
+        const cur = base({ xp: 990, streak: 1, best_streak: 3, last_day: DAY, total: { messages: 29 }, badges: ['first'] });
+        await seed(cur);
+        const next = { ...cur, xp: 1000, day_xp: 10, total: { messages: 30 }, today: { messages: 1 } };
+        await assertFails(write({ ...next, badges: ['first', 'streak7'] }));    // série de 3 jours seulement
+        await assertFails(write({ ...next, badges: ['first', 'legend'] }));     // 200 messages
+        await assertFails(write({ ...next, badges: ['first', 'triche'] }));
+        await assertSucceeds(write({ ...next, badges: ['first', 'chatty'] }));  // 30 messages
+      });
+      test('la semaine des défis ne recule pas et ne part pas dans le futur', async () => {
+        const cur = base({ xp: 100, streak: 1, best_streak: 1, last_day: DAY, day_xp: 10 });
+        await seed(cur);
+        const next = { ...cur, xp: 101, day_xp: 11, total: { reactions: 1 }, today: { reactions: 1 }, w: { reactions: 1 } };
+        await assertFails(write({ ...next, week: WEEK - 1 }));   // revenir à la semaine d'avant pour regagner ses défis
+        await assertFails(write({ ...next, week: WEEK + 2 }));
+        await assertSucceeds(write(next));
+      });
+      test('pas de compteurs (donc de badges) sans l\'XP qu\'ils rapportent', async () => {
+        const cur = base({ xp: 100, streak: 1, best_streak: 1, last_day: DAY, day_xp: 10, total: { messages: 5 }, today: { messages: 1 } });
+        await seed(cur);
+        await assertFails(write({ ...cur, total: { messages: 6 }, today: { messages: 2 } }));                        // +1 message, +0 XP
+        await assertFails(write({ ...cur, xp: 101, day_xp: 11, total: { messages: 6 }, today: { messages: 2 } }));   // +1 message, +1 XP
+        await assertSucceeds(write({ ...cur, xp: 102, day_xp: 12, total: { messages: 6 }, today: { messages: 2 } }));
+      });
+      test('un ancien document (sans xp_day ni today) passe au nouveau format à la première écriture', async () => {
+        await env.withSecurityRulesDisabled((ctx) => setDoc(ref(ctx.firestore()), {
+          xp: 120, streak: 3, best_streak: 3, last_day: DAY - 1, week: WEEK, w: { messages: 4 }, total: { messages: 30 }, badges: ['first'],
+          updated_at: Timestamp.fromMillis(Date.now() - 10000),
+        }));
+        await assertSucceeds(write({ xp: 131, streak: 4, best_streak: 4, last_day: DAY, week: WEEK, w: { messages: 5 }, total: { messages: 31 },
+          today: { messages: 1 }, badges: ['first'], xp_day: DAY, day_xp: 11 }));
+      });
+      test('les compteurs d\'un autre ne se modifient pas, même avec des valeurs correctes', async () => {
+        const next = { xp: 132, streak: 4, best_streak: 4, last_day: DAY, week: WEEK, w: { messages: 5 }, total: { messages: 31 }, today: { messages: 1 }, badges: ['first'], xp_day: DAY, day_xp: 12 };
+        await seed(base({ xp: 130, streak: 4, best_streak: 4, last_day: DAY, w: { messages: 4 }, total: { messages: 30 }, badges: ['first'], day_xp: 10 }));
+        await assertFails(setDoc(ref(as('bob')), { ...base(next), updated_at: serverTimestamp() }));
+        await assertSucceeds(setDoc(ref(as('alice')), { ...base(next), updated_at: serverTimestamp() }));   // témoin
+      });
+      test('effacer ses stats : seulement en quittant la classe ; l\'équipe peut remettre à zéro', async () => {
+        await seed(base({ xp: 50, streak: 1, best_streak: 1, last_day: DAY, day_xp: 50 }));
+        await seed(base({ xp: 50, streak: 1, best_streak: 1, last_day: DAY, day_xp: 50 }), 'bob');
+        await assertFails(deleteDoc(ref(as('alice'))));          // pour recréer un document « neuf » et contourner les limites
+        await assertFails(deleteDoc(ref(as('bob'))));            // ni celui d'un autre
+        await assertSucceeds(deleteDoc(ref(as('dele'), 'bob'))); // remise à zéro par un délégué (tricheur)
+        const alice = as('alice');
+        const b = writeBatch(alice);
+        b.update(doc(alice, 'users', 'alice'), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null });
+        b.delete(ref(alice));
+        await assertSucceeds(b.commit());                         // en quittant la classe (même lot, comme members.js)
+      });
+    });
+    describe('🐾 compagnon de la classe (public/js/pets.js)', () => {
+      const H = 3600e3;
+      const D = 24 * H;
+      const ref = (db) => c(db, C1, 'pet', 'current');
+      const ago = (ms) => Timestamp.fromMillis(Date.now() - ms);
+      const seed = (data) => env.withSecurityRulesDisabled((ctx) => setDoc(ref(ctx.firestore()), data));
+      /** The class pet as the app leaves it (species 12 = common: Bébé up to level 5, Junior from 6). */
+      const living = (o = {}) => ({
+        v: 1, phase: 'pet', gen: 1, egg_at: ago(30 * D), egg_by: 'bob', species: 12, born_at: ago(20 * D), care_at: ago(H), board_until: null,
+        lvl: 4, aff: 50, best: 4, last: 'pet', by: 'bob', dex: [121], past: [], care: { bob: { n: 3, pet: ago(H) } },
+        ev: { k: 'hatch', id: 1, by: 'bob', st: 1 }, seen: { bob: 1 }, updated_at: ago(H), ...o,
+      });
+      /** One care, written like careFor() in pets.js (my own entry: count n and the time of this action). */
+      const careData = (who, kind, n, o = {}) => ({
+        last: kind, by: who, [`care.${who}.n`]: n, [`care.${who}.${kind}`]: serverTimestamp(), care_at: serverTimestamp(), board_until: null,
+        best: 4, dex: [121], updated_at: serverTimestamp(), ...o,
+      });
+      const care = (who, kind, n, o) => updateDoc(ref(as(who)), careData(who, kind, n, o));
+
+      test('premier œuf : n\'importe quel membre, un seul compagnon, au bon format', async () => {
+        const egg = { v: 1, phase: 'egg', gen: 1, egg_at: serverTimestamp(), egg_by: 'alice', last: 'lay', by: 'alice', dex: [], past: [], updated_at: serverTimestamp() };
+        await assertFails(setDoc(c(as('alice'), C1, 'pet', 'autre'), egg));                     // un seul compagnon par classe
+        await assertFails(setDoc(ref(as('alice')), { ...egg, by: 'bob', egg_by: 'bob' }));        // au nom d'un autre
+        await assertFails(setDoc(ref(as('alice')), { ...egg, phase: 'pet', species: 99, lvl: 30 }));   // pas d'éclosion directe
+        await assertFails(setDoc(ref(as('alice')), { ...egg, dex: [991] }));                       // Encyclopédie pré-remplie
+        await assertFails(setDoc(ref(as('alice')), { ...egg, egg_at: Timestamp.fromMillis(Date.now() - 5000) }));   // graine choisie
+        await assertFails(setDoc(ref(as('pend')), { ...egg, by: 'pend', egg_by: 'pend' }));       // pas encore membre
+        await assertFails(setDoc(ref(as('eve')), { ...egg, by: 'eve', egg_by: 'eve' }));          // autre classe
+        await assertSucceeds(setDoc(ref(as('alice')), egg));
+        await assertFails(deleteDoc(ref(as('dele'))));                                            // jamais effacé (re-tirage)
+      });
+
+      test('éclosion : par n\'importe qui, l\'espèce vient de la milliseconde serveur de l\'œuf', async () => {
+        const ms = Date.now() - 2 * H;
+        await seed({ v: 1, phase: 'egg', gen: 1, egg_at: Timestamp.fromMillis(ms), egg_by: 'alice', last: 'lay', by: 'alice', dex: [], past: [], updated_at: Timestamp.fromMillis(ms) });
+        const sp = speciesAt(ms);
+        const other = sp === 99 ? 98 : 99;
+        const hatch = (who, o = {}) => updateDoc(ref(as(who)), {
+          last: 'hatch', by: who, phase: 'pet', species: sp, born_at: serverTimestamp(), care_at: serverTimestamp(), board_until: null,
+          lvl: 3, aff: 0, best: 3, dex: [sp * 10 + 1], ev: { k: 'hatch', id: 1, by: who, st: 1 }, [`seen.${who}`]: 1, updated_at: serverTimestamp(), ...o,
+        });
+        await assertFails(hatch('bob', { species: other, dex: [other * 10 + 1] }));               // une espèce choisie
+        await assertFails(hatch('bob', { lvl: 20, best: 20 }));                                    // éclore déjà grand
+        await assertFails(hatch('bob', { dex: [sp * 10 + 1, other * 10 + 1] }));                   // un code en trop
+        await assertFails(hatch('bob', { ev: { k: 'hatch', id: 1, by: 'alice', st: 1 } }));        // au nom d'un autre
+        await assertFails(hatch('bob', { 'seen.alice': 1 }));                                      // le « vu » d'un autre
+        await assertFails(hatch('pend'));
+        await assertSucceeds(hatch('bob'));
+        await assertFails(hatch('alice'));                                                         // déjà ouvert
+      });
+
+      test('soins : chacun son temps de recharge, niveau exact (ni plus, ni moins)', async () => {
+        await seed(living({ care: { alice: { n: 2, feed: ago(2 * H) }, bob: { n: 3, feed: ago(5 * H) } } }));
+        await assertFails(care('alice', 'feed', 3, { lvl: 4, aff: 60 }));                          // alice a nourri il y a 2 h (< 4 h)
+        await assertFails(care('bob', 'feed', 4, { lvl: 4, aff: 61 }));                            // +11 au lieu de +10
+        await assertFails(care('bob', 'feed', 4, { lvl: 4, aff: 59 }));                            // le faire baisser
+        await assertFails(care('bob', 'feed', 4, { lvl: 1, aff: 0 }));
+        await assertFails(care('bob', 'feed', 4, { lvl: 30, aff: 0, best: 30 }));                  // niveau 30 d'un coup
+        await assertFails(care('bob', 'feed', 9, { lvl: 4, aff: 60 }));                            // compteur gonflé
+        await assertFails(care('bob', 'pizza', 4, { lvl: 4, aff: 60 }));                           // action inconnue
+        await assertFails(updateDoc(ref(as('bob')), { ...careData('bob', 'feed', 4, { lvl: 4, aff: 60 }), species: 99 }));
+        await assertFails(updateDoc(ref(as('bob')), { ...careData('bob', 'feed', 4, { lvl: 4, aff: 60 }), 'care.bob.pet': serverTimestamp() }));   // deux soins en un
+        await assertFails(updateDoc(ref(as('bob')), { ...careData('bob', 'feed', 4, { lvl: 4, aff: 60 }), 'care.alice.feed': ago(9 * H) }));   // la recharge d'un autre
+        await assertFails(updateDoc(ref(as('bob')), { ...careData('bob', 'feed', 4, { lvl: 4, aff: 60 }), by: 'alice' }));
+        await assertFails(care('pend', 'feed', 1, { lvl: 4, aff: 60 }));
+        await assertSucceeds(care('bob', 'feed', 4, { lvl: 4, aff: 60 }));
+        await assertFails(care('bob', 'feed', 5, { lvl: 4, aff: 70 }));                            // pas deux fois de suite
+        await assertSucceeds(care('alice', 'pet', 3, { lvl: 4, aff: 63 }));                        // alice : sa propre recharge
+      });
+
+      test('évolution : un seul nouveau code d\'Encyclopédie, annoncée par celui qui l\'a fait évoluer', async () => {
+        await seed(living({ lvl: 5, aff: 95, best: 5 }));
+        const evo = { ev: { k: 'evo', id: 2, by: 'alice', st: 2 }, 'seen.alice': 2 };
+        await assertFails(care('alice', 'feed', 1, { lvl: 6, aff: 5, best: 6, dex: [121, 122, 123], ...evo }));
+        await assertFails(care('alice', 'feed', 1, { lvl: 6, aff: 5, best: 6, dex: [122], ...evo }));          // effacer un code
+        await assertFails(care('alice', 'feed', 1, { lvl: 6, aff: 5, best: 5, dex: [121, 122], ...evo }));     // best faux
+        await assertFails(care('alice', 'feed', 1, { lvl: 6, aff: 5, best: 6, dex: [121, 122], ...evo, ev: { k: 'evo', id: 2, by: 'bob', st: 2 } }));
+        await assertFails(care('alice', 'feed', 1, { lvl: 6, aff: 5, best: 6, dex: [121, 122], ...evo, ev: { k: 'evo', id: 2, by: 'alice', st: 3 } }));
+        await assertSucceeds(care('alice', 'feed', 1, { lvl: 6, aff: 5, best: 6, dex: [121, 122], ...evo }));
+        await seed(living());
+        await assertFails(care('alice', 'feed', 1, { lvl: 4, aff: 60, ev: { k: 'evo', id: 2, by: 'alice', st: 1 } }));   // fausse évolution
+      });
+
+      test('délaissé 5 jours : les niveaux perdus sont recomptés par le serveur', async () => {
+        await seed(living({ lvl: 10, aff: 0, best: 10, care_at: ago(5 * D), dex: [121, 122] }));
+        // 5 jours - 15 min = 72 h de grâce + 1 jour et des poussières -> 2 niveaux perdus -> 8 (+3 de caresse = 8 et 3 points)
+        await assertFails(care('alice', 'pet', 1, { lvl: 10, aff: 3, best: 10, dex: [121, 122] }));
+        await assertFails(care('alice', 'pet', 1, { lvl: 7, aff: 3, best: 10, dex: [121, 122] }));
+        await assertSucceeds(care('alice', 'pet', 1, { lvl: 8, aff: 3, best: 10, dex: [121, 122] }));
+      });
+
+      test('niveau 0 : plus de soins, seulement un nouvel œuf (n\'importe quel membre, et pas avant)', async () => {
+        const egg = (who, o = {}) => updateDoc(ref(as(who)), {
+          last: 'lay', by: who, phase: 'egg', gen: 2, egg_at: serverTimestamp(), egg_by: who, past: [{ s: 12, b: 4, g: 1 }], updated_at: serverTimestamp(), ...o,
+        });
+        await seed(living());                                                                      // vivant : pas de nouvel œuf
+        await assertFails(egg('bob'));
+        await seed(living({ care_at: ago(12 * D) }));                                              // 4 niveaux - 9 jours : envolé
+        await assertFails(care('alice', 'pet', 1, { lvl: 1, aff: 0 }));
+        await assertFails(egg('bob', { gen: 5 }));
+        await assertFails(egg('bob', { past: [{ s: 99, b: 30, g: 1 }] }));                         // faux souvenir
+        await assertFails(egg('bob', { egg_by: 'alice' }));
+        await assertSucceeds(egg('bob'));
+      });
+
+      test('pension : délégués seulement, 62 jours au plus, rien ne bouge pendant, un soin y met fin', async () => {
+        await seed(living());
+        const board = (who, days, o = {}) => updateDoc(ref(as(who)), {
+          last: 'board', by: who, care_at: serverTimestamp(), board_until: Timestamp.fromMillis(Date.now() + days * D), lvl: 4, aff: 50, updated_at: serverTimestamp(), ...o,
+        });
+        await assertFails(board('alice', 7));                                                      // un élève
+        await assertFails(board('prof', 7));                                                       // un prof non plus
+        await assertFails(board('dele', 70));
+        await assertFails(board('dele', 7, { lvl: 6 }));                                           // pas de gain en pension
+        await assertSucceeds(board('dele', 14));
+        await seed(living({ care_at: ago(40 * D), board_until: ago(H) }));                         // revenu de pension il y a 1 h
+        await assertSucceeds(care('alice', 'pet', 1, { lvl: 4, aff: 53 }));                        // aucun niveau perdu
+      });
+
+      test('« déjà vu » : chacun écrit seulement le sien, jamais au-delà du dernier événement', async () => {
+        await seed(living({ ev: { k: 'evo', id: 3, by: 'bob', st: 2 }, seen: { bob: 3 } }));
+        await assertFails(updateDoc(ref(as('alice')), { 'seen.bob': 0 }));
+        await assertFails(updateDoc(ref(as('alice')), { 'seen.alice': 4 }));
+        await assertFails(updateDoc(ref(as('alice')), { 'seen.alice': 'oui' }));
+        await assertFails(updateDoc(ref(as('pend')), { 'seen.pend': 3 }));
+        await assertSucceeds(updateDoc(ref(as('alice')), { 'seen.alice': 3 }));
+      });
+
+      test('souvenirs : les anciens compagnons restent tels quels (12 au plus, le plus ancien s\'en va)', async () => {
+        const egg = (gen, past) => updateDoc(ref(as('bob')), {
+          last: 'lay', by: 'bob', phase: 'egg', gen, egg_at: serverTimestamp(), egg_by: 'bob', past, updated_at: serverTimestamp(),
+        });
+        const old = [{ s: 3, b: 7, g: 1 }, { s: 60, b: 12, g: 2 }];
+        await seed(living({ gen: 3, past: old, care_at: ago(12 * D) }));
+        await assertFails(egg(4, [{ s: 99, b: 30, g: 1 }, old[1], { s: 12, b: 4, g: 3 }]));       // réécrire un souvenir
+        await assertFails(egg(4, [old[1], old[0], { s: 12, b: 4, g: 3 }]));                         // les mélanger
+        await assertSucceeds(egg(4, [...old, { s: 12, b: 4, g: 3 }]));
+        const twelve = Array.from({ length: 12 }, (_, i) => ({ s: i, b: 5, g: i + 1 }));
+        await seed(living({ gen: 13, past: twelve, care_at: ago(12 * D) }));
+        await assertFails(egg(14, [...twelve.slice(0, 11), { s: 12, b: 4, g: 13 }]));              // effacer le plus récent
+        await assertSucceeds(egg(14, [...twelve.slice(1), { s: 12, b: 4, g: 13 }]));
+      });
+
+      test('quitter la classe : ses propres entrées s\'effacent (même lot), jamais en restant', async () => {
+        await seed(living({ care: { alice: { n: 2, feed: ago(2 * H) }, bob: { n: 3, pet: ago(H) } }, seen: { alice: 1, bob: 1 } }));
+        const forget = { 'care.alice': deleteField(), 'seen.alice': deleteField() };
+        const leave = (patch) => {
+          const alice = as('alice');
+          const b = writeBatch(alice);
+          b.update(doc(alice, 'users', 'alice'), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null });
+          b.update(ref(alice), patch);
+          return b.commit();
+        };
+        await assertFails(updateDoc(ref(as('alice')), forget));                                    // en restant : ses recharges remises à zéro
+        await assertFails(updateDoc(ref(as('alice')), { 'care.alice': deleteField() }));
+        await assertFails(leave({ ...forget, 'care.bob': deleteField() }));                        // celles d'un autre
+        await assertFails(leave({ ...forget, lvl: 30 }));
+        await assertSucceeds(leave(forget));                                                       // comme leave() dans members.js
+      });
+
+      test('lecture : la classe oui, une autre classe non', async () => {
+        await seed(living());
+        await assertSucceeds(getDoc(ref(as('bob'))));
+        await assertFails(getDoc(ref(as('eve'))));
+        await assertFails(getDoc(ref(as('pend'))));
+      });
     });
     test('compliments & playlist : signés par leur auteur, cœurs seulement pour soi', async () => {
       const post = { kind: 'compliment', by: 'alice', to: 'bob', epoch: 1, ...enc, created_at: serverTimestamp() };
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'board', 'b1'), post));
-      await assertFails(setDoc(c(as('alice'), C1, 'board', 'b2'), { ...post, by: 'bob' }));
-      await assertFails(setDoc(c(as('alice'), C1, 'board', 'b3'), { ...post, kind: 'pub' }));
+      await assertSucceeds(counted('alice', 'board', 'b1', post));
+      await assertFails(counted('alice', 'board', 'b2', { ...post, by: 'bob' }));
+      await assertFails(counted('alice', 'board', 'b3', { ...post, kind: 'pub' }));
       await assertSucceeds(updateDoc(c(as('dele'), C1, 'board', 'b1'), { 'likes.dele': true }));
       await assertFails(updateDoc(c(as('dele'), C1, 'board', 'b1'), { 'likes.alice': true }));
       await assertFails(deleteDoc(c(as('pend'), C1, 'board', 'b1')));
@@ -601,13 +939,13 @@ describe('NIVEAU 3 — attaques poussées', () => {
       await assertSucceeds(getDoc(c(as('prof'), C1, 'surveys', 'sv', 'answers', 'alice')));
     });
     test('organisation : chacun coche seulement ce qu\'il apporte, seul l\'organisateur coche qui a payé', async () => {
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'org', 'l1'), { kind: 'list', by: 'alice', claims: {}, epoch: 1, ...enc, created_at: serverTimestamp() }));
+      await assertSucceeds(counted('alice', 'org', 'l1', { kind: 'list', by: 'alice', claims: {}, epoch: 1, ...enc, created_at: serverTimestamp() }));
       await assertSucceeds(updateDoc(c(as('bob'), C1, 'org', 'l1'), { 'claims.bob': [0, 2] }));
       await assertFails(updateDoc(c(as('bob'), C1, 'org', 'l1'), { 'claims.alice': [1] }));
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'org', 'k1'), { kind: 'kitty', by: 'alice', paid: {}, epoch: 1, ...enc, created_at: serverTimestamp() }));
+      await assertSucceeds(counted('alice', 'org', 'k1', { kind: 'kitty', by: 'alice', paid: {}, epoch: 1, ...enc, created_at: serverTimestamp() }));
       await assertFails(updateDoc(c(as('bob'), C1, 'org', 'k1'), { 'paid.bob': true }));
       await assertSucceeds(updateDoc(c(as('alice'), C1, 'org', 'k1'), { 'paid.bob': true }));
-      await assertFails(setDoc(c(as('alice'), C1, 'org', 'm1'), { kind: 'minutes', by: 'alice', epoch: 1, ...enc, created_at: serverTimestamp() }));
+      await assertFails(counted('alice', 'org', 'm1', { kind: 'minutes', by: 'alice', epoch: 1, ...enc, created_at: serverTimestamp() }));
     });
     test('carnet de notes : lisible seulement par son propriétaire', async () => {
       await assertSucceeds(setDoc(doc(as('alice'), 'private_data', 'alice'), { ...enc, updated_at: serverTimestamp() }));
@@ -615,8 +953,8 @@ describe('NIVEAU 3 — attaques poussées', () => {
       await assertFails(setDoc(doc(as('bob'), 'private_data', 'alice'), { ...enc, updated_at: serverTimestamp() }));
     });
     test('flashcards partagées : signées par leur auteur', async () => {
-      await assertSucceeds(setDoc(c(as('alice'), C1, 'decks', 'd1'), { by: 'alice', count: 20, epoch: 1, ...enc, created_at: serverTimestamp() }));
-      await assertFails(setDoc(c(as('alice'), C1, 'decks', 'd2'), { by: 'bob', count: 20, epoch: 1, ...enc, created_at: serverTimestamp() }));
+      await assertSucceeds(counted('alice', 'decks', 'd1', { by: 'alice', count: 20, epoch: 1, ...enc, created_at: serverTimestamp() }));
+      await assertFails(counted('alice', 'decks', 'd2', { by: 'bob', count: 20, epoch: 1, ...enc, created_at: serverTimestamp() }));
       await assertFails(deleteDoc(c(as('bob'), C1, 'decks', 'd1')));
     });
     test('« on révise ensemble » : chacun rejoint pour soi, une session en cours ne peut pas être volée', async () => {
@@ -856,18 +1194,18 @@ describe('Messages entre élèves et appels', () => {
 describe('Cahier de devoirs', () => {
   const hw = (by, extra = {}) => ({ due: '2030-01-15', epoch: 1, ...enc, by, created_at: serverTimestamp(), ...extra });
   test('tout membre ajoute un devoir chiffré, seuls l\'auteur et l\'équipe le suppriment', async () => {
-    await assertSucceeds(setDoc(c(as('alice'), C1, 'homework', 'h1'), hw('alice')));
+    await assertSucceeds(counted('alice', 'homework', 'h1', hw('alice')));
     await assertSucceeds(getDocs(collection(as('prof'), 'classes', C1, 'homework')));
     await assertFails(getDocs(collection(as('eve'), 'classes', C1, 'homework')));
     await assertFails(getDocs(collection(as('pend'), 'classes', C1, 'homework')));
-    await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'homework'), hw('bob')));                    // au nom d'un autre
-    await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'homework'), hw('alice', { due: 'demain' })));
-    await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'homework'), hw('alice', { epoch: 0 })));    // ancienne clé
-    await assertFails(addDoc(collection(as('alice'), 'classes', C1, 'homework'), hw('alice', { subject: 'Maths' })));   // en clair
+    await assertFails(counted('alice', 'homework', 'h3', hw('bob')));                    // au nom d'un autre
+    await assertFails(counted('alice', 'homework', 'h3', hw('alice', { due: 'demain' })));
+    await assertFails(counted('alice', 'homework', 'h3', hw('alice', { epoch: 0 })));    // ancienne clé
+    await assertFails(counted('alice', 'homework', 'h3', hw('alice', { subject: 'Maths' })));   // en clair
     await assertFails(updateDoc(c(as('alice'), C1, 'homework', 'h1'), { due: '2030-01-16' }));
     await assertFails(deleteDoc(c(as('bob'), C1, 'homework', 'h1')));
     await assertSucceeds(deleteDoc(c(as('dele'), C1, 'homework', 'h1')));
-    await assertSucceeds(setDoc(c(as('bob'), C1, 'homework', 'h2'), hw('bob')));
+    await assertSucceeds(counted('bob', 'homework', 'h2', hw('bob')));
     await assertSucceeds(deleteDoc(c(as('bob'), C1, 'homework', 'h2')));
   });
 });
@@ -881,5 +1219,396 @@ describe('Messages entre élèves — « Vu »', () => {
     await assertFails(updateDoc(c(as('bob'), C1, 'pairs', P), { 'seen.bob': Timestamp.fromMillis(Date.now() + 864e5), updated_at: serverTimestamp() }));
     await assertFails(updateDoc(c(as('bob'), C1, 'pairs', P), { 'seen.dele': serverTimestamp(), updated_at: serverTimestamp() }));
     await assertSucceeds(updateDoc(c(as('alice'), C1, 'pairs', P), { 'seen.alice': serverTimestamp(), updated_at: serverTimestamp() }));
+  });
+});
+
+describe('Appels de groupe (salles)', () => {
+  const R = 'room1';
+  const room = (extra = {}) => ({
+    host: 'alice', invited: ['alice', 'bob', 'dele'], ringing: ['bob', 'dele'], in: ['alice'], declined: [], video: false, state: 'open',
+    rang_at: serverTimestamp(), created_at: serverTimestamp(), updated_at: serverTimestamp(), ...extra,
+  });
+  const r = (u) => c(as(u), C1, 'rooms', R);
+  const now = () => ({ updated_at: serverTimestamp() });
+  const pairOf = (a, b) => ({ members: [a, b].sort(), last_at: serverTimestamp(), last_by: a, updated_at: serverTimestamp(), blocked: [] });
+
+  test('créer une salle : seulement pour soi, élèves de la classe, 8 au plus', async () => {
+    await assertFails(setDoc(r('bob'), room()));                                                      // au nom d'alice
+    await assertFails(setDoc(r('prof'), room({ host: 'prof', invited: ['prof', 'bob'], ringing: ['bob'], in: ['prof'] })));
+    await assertFails(setDoc(r('eve'), room({ host: 'eve', invited: ['eve', 'bob'], ringing: ['bob'], in: ['eve'] })));
+    await assertFails(setDoc(r('alice'), room({ in: ['alice', 'bob'] })));                             // faire entrer quelqu'un
+    await assertFails(setDoc(r('alice'), room({ ringing: ['bob'] })));                                 // incohérent
+    await assertFails(setDoc(r('alice'), room({ invited: ['alice', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8'], ringing: ['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8'] })));
+    await assertFails(setDoc(r('alice'), room({ rang_at: Timestamp.fromMillis(Date.now() + 864e5) })));
+    await assertSucceeds(setDoc(r('alice'), room()));
+  });
+
+  test('chacun ne bouge que lui-même ; les autres ne voient rien', async () => {
+    await assertSucceeds(setDoc(r('alice'), room()));
+    await assertSucceeds(getDocs(query(collection(as('bob'), 'classes', C1, 'rooms'), where('ringing', 'array-contains', 'bob'))));
+    await assertFails(getDoc(r('depu')));                                                              // pas invité
+    await assertFails(getDocs(query(collection(as('depu'), 'classes', C1, 'rooms'), where('ringing', 'array-contains', 'bob'))));
+    await assertFails(updateDoc(r('bob'), { in: arrayUnion('bob', 'dele'), ringing: [], ...now() }));   // faire entrer un autre
+    await assertFails(updateDoc(r('bob'), { declined: arrayUnion('dele'), ringing: arrayRemove('dele'), ...now() }));
+    await assertFails(updateDoc(r('depu'), { in: arrayUnion('depu'), ...now() }));                     // pas invité
+    await assertFails(updateDoc(r('bob'), { host: 'bob', ...now() }));
+    await assertSucceeds(updateDoc(r('bob'), { in: arrayUnion('bob'), ringing: arrayRemove('bob'), ...now() }));           // rejoint
+    await assertSucceeds(updateDoc(r('dele'), { ringing: arrayRemove('dele'), declined: arrayUnion('dele'), ...now() }));  // refuse
+    await assertFails(updateDoc(r('bob'), { state: 'ended', ...now() }));                              // finir alors qu'alice est là
+    await assertFails(updateDoc(r('dele'), { invited: arrayUnion('depu'), ringing: arrayUnion('depu'), rang_at: serverTimestamp(), ...now() }));  // pas dans l'appel
+    await assertSucceeds(updateDoc(r('bob'), { invited: arrayUnion('depu'), ringing: arrayUnion('depu'), rang_at: serverTimestamp(), ...now() }));  // invite en plus
+    await assertFails(updateDoc(r('bob'), { ringing: arrayUnion('alice'), rang_at: serverTimestamp(), ...now() }));        // déjà dans l'appel
+    await assertSucceeds(updateDoc(r('alice'), { in: arrayRemove('alice'), ...now() }));                // alice part
+    await assertSucceeds(updateDoc(r('bob'), { in: arrayRemove('bob'), ringing: [], state: 'ended', ...now() }));          // le dernier ferme
+    await assertFails(updateDoc(r('bob'), { in: arrayUnion('bob'), ...now() }));                       // terminé
+  });
+
+  test('liens entre participants : seulement dans l\'appel, pas entre élèves bloqués', async () => {
+    await assertSucceeds(setDoc(c(as('alice'), C1, 'pairs', 'alice_bob'), pairOf('alice', 'bob')));
+    await assertSucceeds(setDoc(c(as('alice'), C1, 'pairs', 'alice_dele'), pairOf('alice', 'dele')));
+    await assertSucceeds(setDoc(r('alice'), room()));
+    const link = (from, to) => ({ pair: [from, to].sort().join('_'), from, to, offer: enc, answer: null, created_at: serverTimestamp(), updated_at: serverTimestamp() });
+    const L = (u, id = 'l1') => c(as(u), C1, 'rooms', R, 'links', id);
+    await assertFails(setDoc(L('alice'), link('alice', 'bob')));                                       // bob n'est pas encore entré
+    await assertSucceeds(updateDoc(r('bob'), { in: arrayUnion('bob'), ringing: arrayRemove('bob'), ...now() }));
+    await assertFails(setDoc(L('bob'), link('alice', 'bob')));                                         // au nom d'alice
+    await assertSucceeds(setDoc(L('alice'), link('alice', 'bob')));
+    await assertSucceeds(getDocs(query(collection(as('bob'), 'classes', C1, 'rooms', R, 'links'), where('to', '==', 'bob'))));
+    await assertFails(getDoc(L('dele')));                                                              // pas concernée
+    await assertFails(updateDoc(L('alice'), { answer: enc, ...now() }));                              // répondre à sa propre offre
+    await assertSucceeds(updateDoc(L('bob'), { answer: enc, ...now() }));
+    await assertFails(updateDoc(L('bob'), { answer: { iv: 'J'.repeat(16), ciphertext: 'D'.repeat(40) }, ...now() }));   // une seule réponse
+    const ice = { from: 'bob', ...enc, created_at: serverTimestamp() };
+    await assertSucceeds(addDoc(collection(as('bob'), 'classes', C1, 'rooms', R, 'links', 'l1', 'ice'), ice));
+    await assertFails(addDoc(collection(as('dele'), 'classes', C1, 'rooms', R, 'links', 'l1', 'ice'), { ...ice, from: 'dele' }));
+    await assertFails(getDocs(collection(as('dele'), 'classes', C1, 'rooms', R, 'links', 'l1', 'ice')));
+    // dele a bloqué alice : pas de lien entre elles, même dans le même appel
+    await assertSucceeds(updateDoc(c(as('dele'), C1, 'pairs', 'alice_dele'), { blocked: ['dele'], updated_at: serverTimestamp() }));
+    await assertSucceeds(updateDoc(r('dele'), { in: arrayUnion('dele'), ringing: arrayRemove('dele'), ...now() }));
+    await assertFails(setDoc(L('alice', 'l2'), link('alice', 'dele')));
+    await assertSucceeds(setDoc(L('bob', 'l3'), link('bob', 'dele')));                                 // sans conversation : permis
+    await assertFails(setDoc(L('depu', 'l4'), link('depu', 'bob')));                                   // pas dans l'appel
+  });
+});
+
+// =====================================================================================================
+describe('Correctifs de sécurité (décembre 2026)', () => {
+  const userDoc = (db, uid) => doc(db, 'users', uid);
+
+  test('le code d\'invitation utilisé ne reste pas sur la fiche (code prof)', async () => {
+    const db = as('newbie');
+    await assertSucceeds(updateDoc(userDoc(db, 'newbie'), { class_id: C1, status: 'pending', role: 'teacher', invite_code: 'TTTT-TTTT' }));
+    // le membre l'efface tout de suite lui-même
+    await assertSucceeds(updateDoc(userDoc(db, 'newbie'), { invite_code: deleteField() }));
+    // mais ne peut pas en profiter pour changer autre chose
+    await assertFails(updateDoc(userDoc(db, 'newbie'), { invite_code: deleteField(), role: 'student' }));
+    await assertFails(updateDoc(userDoc(db, 'newbie'), { invite_code: 'AAAA-AAAA' }));
+  });
+
+  test('demande d\'adhésion : le code passe par un document illisible, jamais par la fiche', async () => {
+    const join = (code, data) => {
+      const db = as('newbie');
+      const b = writeBatch(db);
+      if (code) b.set(doc(db, 'join_codes', 'newbie'), { code });
+      b.update(userDoc(db, 'newbie'), { class_id: C1, status: 'pending', invite_code: deleteField(), ...data });
+      return b.commit();
+    };
+    await assertFails(join(null, { role: 'student' }));                        // sans code
+    await assertFails(join('ZZZZ-ZZZZ', { role: 'student' }));                 // code inconnu
+    await assertFails(join('BBBB-BBBB', { role: 'student' }));                 // code d'une autre classe
+    await assertFails(join('AAAA-AAAA', { role: 'teacher' }));                 // code élève, rôle prof
+    await assertFails(join('TTTT-TTTT', { role: 'teacher', status: 'active' }));
+    await assertFails(setDoc(doc(as('alice'), 'join_codes', 'newbie'), { code: 'AAAA-AAAA' }));
+    await assertSucceeds(join('TTTT-TTTT', { role: 'teacher' }));
+    for (const who of ['dele', 'alice', 'newbie']) await assertFails(getDoc(doc(as(who), 'join_codes', 'newbie')));
+    await assertSucceeds(deleteDoc(doc(as('newbie'), 'join_codes', 'newbie')));
+  });
+
+  test('gros documents : comptés, un par un, avec une limite par jour', async () => {
+    const id = (n) => `${'F'.repeat(20)}_${n}`;
+    const chunk = (n) => ({ uploader: 'alice', n, data: Bytes.fromUint8Array(new Uint8Array(10)) });
+    const hw = () => ({ due: '2030-01-15', epoch: 1, ...enc, by: 'alice', created_at: serverTimestamp() });
+    await assertFails(setDoc(c(as('alice'), C1, 'chunks', id(0)), chunk(0)));                    // sans compteur
+    await assertFails(counted('alice', 'chunks', 'nimporte_0', chunk(0)));                       // nom libre
+    await assertFails(counted('alice', 'chunks', id(1), chunk(0)));                              // mauvais numéro
+    await assertSucceeds(counted('alice', 'chunks', id(0), chunk(0)));
+    await assertSucceeds(counted('alice', 'chunks', id(1), chunk(1)));
+    await assertFails(counted('alice', 'homework', 'q1', hw(), { name: 'homework/autre' }));     // le compteur nomme un autre document
+    await assertSucceeds(counted('alice', 'homework', 'q1', hw()));
+    const quota = c(as('alice'), C1, 'quota', 'alice');
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const d = (await getDoc(c(ctx.firestore(), C1, 'quota', 'alice'))).data();
+      if (d.files !== 2 || d.posts !== 1) throw new Error(`compteur inattendu : ${JSON.stringify(d)}`);
+    });
+    // impossible de le lire, de le remettre à zéro, de l'effacer sans quitter la classe, ou de toucher à celui d'un autre
+    await assertFails(getDoc(quota));
+    await assertFails(updateDoc(quota, { files: 0 }));
+    await assertFails(setDoc(quota, { start: serverTimestamp(), files: 0, posts: 0, file: '', post: '' }));
+    await assertFails(deleteDoc(quota));
+    await assertFails(setDoc(c(as('bob'), C1, 'quota', 'alice'), { start: serverTimestamp(), files: 0, posts: 0, file: '', post: '' }));
+    // deux documents avec un seul pas du compteur : refusé
+    const db = as('alice');
+    const b = writeBatch(db);
+    b.set(c(db, C1, 'homework', 'q2'), hw());
+    b.set(c(db, C1, 'homework', 'q3'), hw());
+    b.update(c(db, C1, 'quota', 'alice'), { posts: increment(1), post: 'homework/q2' });
+    await assertFails(b.commit());
+    // limite du jour atteinte, puis nouvelle période 24 h plus tard
+    const full = (hours) => env.withSecurityRulesDisabled((ctx) => setDoc(c(ctx.firestore(), C1, 'quota', 'alice'),
+      { start: Timestamp.fromMillis(Date.now() - hours * 3600e3), files: 200, posts: 60, file: 'x', post: 'y' }));
+    await full(5);
+    await assertFails(counted('alice', 'chunks', id(2), chunk(2)));
+    await assertFails(counted('alice', 'homework', 'q4', hw()));
+    await full(25);
+    await assertSucceeds(counted('alice', 'chunks', id(2), chunk(2)));
+    await assertSucceeds(counted('alice', 'homework', 'q4', hw()));
+    // en quittant la classe, il s'efface avec le reste
+    const out = writeBatch(db);
+    out.delete(c(db, C1, 'quota', 'alice'));
+    out.update(userDoc(db, 'alice'), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null, invite_code: null });
+    await assertSucceeds(out.commit());
+  });
+
+  test('validation par un délégué : le code d\'invitation doit être effacé en même temps', async () => {
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users', 'pend'), { invite_code: 'TTTT-TTTT' }));
+    await assertFails(updateDoc(userDoc(as('dele'), 'pend'), { status: 'active' }));
+    await assertSucceeds(updateDoc(userDoc(as('dele'), 'pend'), { status: 'active', invite_code: deleteField() }));
+  });
+
+  test('un délégué peut lui aussi repasser en attente avec une nouvelle clé', async () => {
+    await assertSucceeds(updateDoc(userDoc(as('dele'), 'dele'), { public_key: 'N'.repeat(88), status: 'pending' }));
+  });
+
+  test('en attente de validation : seuls les délégués sont visibles, pas le reste de la classe', async () => {
+    const db = as('pend');
+    await assertFails(getDoc(userDoc(db, 'alice')));
+    await assertFails(getDocs(query(collection(db, 'users'), where('class_id', '==', C1))));
+    await assertSucceeds(getDocs(query(collection(db, 'users'), where('class_id', '==', C1), where('role', '==', 'delegate'))));
+    await assertSucceeds(getDoc(userDoc(db, 'dele')));
+    await assertSucceeds(getDoc(userDoc(db, 'pend')));
+    // un membre validé voit toujours toute la classe, y compris les demandes en attente
+    await assertSucceeds(getDocs(query(collection(as('alice'), 'users'), where('class_id', '==', C1))));
+    await assertSucceeds(getDoc(userDoc(as('dele'), 'pend')));
+  });
+
+  test('messages programmés : refusés en sourdine et soumis à l\'anti-spam', async () => {
+    const sched = (uid) => ({ user_id: uid, channel: 'messages', epoch: 1, ...enc, send_at: Timestamp.fromMillis(Date.now() + 3600e3), created_at: serverTimestamp() });
+    // sans document anti-spam dans le même lot : refusé
+    await assertFails(setDoc(c(as('bob'), C1, 'scheduled', 'x1'), sched('bob')));
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users', 'alice'), { muted_until: Timestamp.fromMillis(Date.now() + 3600e3) }));
+    const db = as('alice');
+    const b = writeBatch(db);
+    b.set(c(db, C1, 'scheduled', 'x2'), sched('alice'));
+    b.set(c(db, C1, 'rate', 'alice'), { last: serverTimestamp() });
+    await assertFails(b.commit());
+  });
+
+  test('vote : impossible de déplacer les voix des autres entre les compteurs', async () => {
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'classes', C1, 'proposals', 'p1'), { yes: 0, no: 10, abstain: 0 }));
+    const vote = (uid, value, tally, update = false) => {
+      const db = as(uid);
+      const b = writeBatch(db);
+      if (update) b.update(c(db, C1, 'proposals', 'p1', 'votes', uid), { value });
+      else b.set(c(db, C1, 'proposals', 'p1', 'votes', uid), { value });
+      b.update(c(db, C1, 'proposals', 'p1'), tally);
+      return b.commit();
+    };
+    await assertFails(vote('alice', 1, { yes: 1, no: 0, abstain: 10 }));     // +1 oui, 10 « non » passés en abstention
+    await assertFails(vote('alice', 1, { yes: 11, no: 0, abstain: 0 }));
+    await assertFails(vote('alice', 1, { yes: 1, no: 20, abstain: -10 }));
+    await assertSucceeds(vote('alice', 1, { yes: 1, no: 10, abstain: 0 }));
+    // changer d'avis : -1 sur l'ancien choix, +1 sur le nouveau, rien d'autre
+    await assertFails(vote('alice', 0, { yes: 0, no: 9, abstain: 2 }, true));
+    await assertSucceeds(vote('alice', 0, { yes: 0, no: 10, abstain: 1 }, true));
+  });
+
+  test('signalement : lié à un vrai message de la personne signalée', async () => {
+    const report = (extra) => ({
+      reporter_id: 'bob', reported_id: 'alice', message_id: 'm1', reason: 'insulte', comment: '', evidence: [{ text: 'x' }],
+      status: 'open', handled_by: null, created_at: serverTimestamp(), expire_at: Timestamp.fromMillis(Date.now() + 30 * 864e5), channel: 'messages', ...extra,
+    });
+    const db = as('bob');
+    await assertSucceeds(addDoc(collection(db, 'classes', C1, 'reports'), report()));
+    await assertFails(addDoc(collection(db, 'classes', C1, 'reports'), report({ message_id: 'inexistant' })));
+    await assertFails(addDoc(collection(db, 'classes', C1, 'reports'), report({ reported_id: 'dele' })));          // m1 est d'alice
+    await assertFails(addDoc(collection(db, 'classes', C1, 'reports'), report({ message_id: 's1', channel: 'staff_messages' })));
+  });
+
+  test('un modérateur signalé ne voit pas le signalement (ni qui l\'a fait)', async () => {
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'classes', C1, 'reports', 'r2'),
+      { reporter_id: 'alice', reported_id: 'dele', channel: 'messages', status: 'open', handled_by: null, expire_at: Timestamp.fromMillis(Date.now() + 30 * 864e5) }));
+    await assertFails(getDoc(c(as('dele'), C1, 'reports', 'r2')));
+    await assertSucceeds(getDoc(c(as('princ'), C1, 'reports', 'r2')));
+    await assertSucceeds(getDoc(c(as('alice'), C1, 'reports', 'r2')));
+    // la requête de l'appli (filtrée sur reported_id) passe ; sans le filtre, refusée
+    await assertSucceeds(getDocs(query(collection(as('dele'), 'classes', C1, 'reports'), where('channel', 'in', ['messages', 'mixed_messages']), where('reported_id', '!=', 'dele'))));
+    await assertFails(getDocs(query(collection(as('dele'), 'classes', C1, 'reports'), where('channel', 'in', ['messages', 'mixed_messages']))));
+  });
+
+  test('personne ne peut savoir si une adresse e-mail a un compte', async () => {
+    const mail = 'tom@mail.fr';
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'emails', mail), { uid: 'tom' }));
+    const tom = as('tom', mail);
+    for (const db of [anon(), as('alice'), tom]) await assertFails(getDoc(doc(db, 'emails', mail)));
+    await assertFails(setDoc(doc(as('lea', 'lea@mail.fr'), 'emails', 'lea@mail.fr'), {}));
+    await assertFails(deleteDoc(doc(as('alice'), 'emails', mail)));
+    // l'ancien repère est effacé par son propriétaire à la connexion (et sans erreur s'il n'existe plus)
+    await assertSucceeds(deleteDoc(doc(tom, 'emails', mail)));
+    await assertSucceeds(deleteDoc(doc(tom, 'emails', mail)));
+  });
+
+  test('questionnaire anonyme : une seule réponse par membre, sans lien avec la réponse', async () => {
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'classes', C1, 'surveys', 'anon'), { by: 'dele', anonymous: true, open: true, epoch: 1, ...enc, created_at: Timestamp.now() }));
+    const answer = (uid, id) => {
+      const db = as(uid);
+      const b = writeBatch(db);
+      b.set(c(db, C1, 'surveys', 'anon', 'answers', id), { epoch: 1, ...enc, created_at: serverTimestamp() });
+      b.set(c(db, C1, 'surveys', 'anon', 'voted', uid), {});
+      return b.commit();
+    };
+    await assertFails(setDoc(c(as('alice'), C1, 'surveys', 'anon', 'answers', 'a0'), { epoch: 1, ...enc, created_at: serverTimestamp() }));   // sans repère
+    await assertSucceeds(answer('alice', 'a1'));
+    await assertFails(answer('alice', 'a2'));
+    await assertFails(setDoc(c(as('alice'), C1, 'surveys', 'anon', 'answers', 'a3'), { epoch: 1, ...enc, created_at: serverTimestamp() }));
+    await assertSucceeds(answer('bob', 'b1'));
+    await assertFails(getDoc(c(as('dele'), C1, 'surveys', 'anon', 'voted', 'alice')));
+    await assertFails(getDocs(collection(as('dele'), 'classes', C1, 'surveys', 'anon', 'voted')));
+    await assertSucceeds(getDoc(c(as('alice'), C1, 'surveys', 'anon', 'voted', 'alice')));
+    await assertFails(deleteDoc(c(as('alice'), C1, 'surveys', 'anon', 'voted', 'alice')));
+  });
+
+  // ---- lot 2 : clés, sessions
+  const at = (uid, auth_time) => env.authenticatedContext(uid, { email: uid + SYNTH, auth_time }).firestore();
+  const nowS = () => Math.floor(Date.now() / 1000);
+  test('fermer mes autres sessions : les anciennes sont refusées partout, la mienne continue', async () => {
+    const t = nowS();
+    for (const u of ['alice', 'bob']) {   // bob : ancien compte, sans le champ
+      const old = at(u, t - 3600);
+      const mine = at(u, t - 5);
+      await assertSucceeds(getDocs(collection(old, 'classes', C1, 'messages')));
+      await assertFails(updateDoc(userDoc(mine, u), { sessions_after: t + 3600 }));   // jamais plus tard que ma propre connexion
+      await assertFails(updateDoc(userDoc(old, u), { sessions_after: t - 3600 }));     // il faut avoir retapé le mot de passe à l'instant
+      await assertFails(updateDoc(userDoc(at('dele', t - 5), u), { sessions_after: t - 5 }));
+      await assertSucceeds(updateDoc(userDoc(mine, u), { sessions_after: t - 5 }));
+      await assertFails(updateDoc(userDoc(mine, u), { sessions_after: 0 }));           // jamais en arrière
+      await assertFails(updateDoc(userDoc(mine, u), { sessions_after: deleteField() }));
+      await assertSucceeds(getDocs(collection(mine, 'classes', C1, 'messages')));
+      await assertSucceeds(getDoc(doc(mine, 'private', u)));
+      await assertFails(getDocs(collection(old, 'classes', C1, 'messages')));
+      await assertFails(getDocs(collection(old, 'classes', C1, 'shares')));
+      await assertFails(getDocs(query(collection(old, 'users'), where('class_id', '==', C1))));
+      await assertFails(getDoc(doc(old, 'private', u)));
+      await assertFails(getDoc(doc(old, 'private_data', u)));
+      await assertFails(updateDoc(userDoc(old, u), { display_name: 'Pirate' }));
+      await assertFails(updateDoc(userDoc(old, u), { public_key: 'Q'.repeat(88), status: 'pending' }));
+      await assertFails(setDoc(doc(old, 'push_tokens', `x${u}`), { uid: u, token: 'T'.repeat(40), updated_at: serverTimestamp() }));
+      const dev = `${u}_${'D'.repeat(20)}`;
+      await assertSucceeds(setDoc(doc(mine, 'devices', dev), { uid: u, name: 'PC', created_at: serverTimestamp(), last_seen: serverTimestamp(), revoked: false }));
+      await assertFails(updateDoc(doc(old, 'devices', dev), { revoked: true }));       // ni déconnecter les appareils du propriétaire
+      await assertFails(deleteDoc(doc(old, 'devices', dev)));
+      await assertFails(deleteDoc(doc(old, 'usernames', u)));                          // ni effacer son pseudo
+      await assertSucceeds(getDoc(userDoc(old, u)));   // sa propre fiche : l'appareil comprend qu'il est déconnecté
+    }
+  });
+
+  test('changement de mot de passe : copie temporaire de la clé, au bon format seulement', async () => {
+    const k = (extra) => ({ enc_salt: 'S', enc_private_key: 'K'.repeat(40), priv_iv: 'V', kdf_iter: 600000, ...extra });
+    const ref = doc(as('alice'), 'private', 'alice');
+    await assertSucceeds(setDoc(ref, k({ prev: k() })));
+    await assertSucceeds(setDoc(ref, k({ prev: { enc_salt: 'S', enc_private_key: 'K'.repeat(40), priv_iv: 'V' } })));
+    await assertFails(setDoc(ref, k({ prev: k({ prev: k() }) })));
+    await assertFails(setDoc(ref, k({ prev: k({ kdf_iter: 1000 }) })));
+    await assertFails(setDoc(ref, k({ prev: 'x' })));
+    await assertSucceeds(setDoc(ref, k()));
+  });
+
+  test('clé vérifiée (vouches) : par un délégué ou un prof, pour la clé actuelle, jamais pour soi', async () => {
+    const v = (by, extra) => ({ by, public_key: PK, epoch: 1, proof: 'M'.repeat(44), created_at: serverTimestamp(), ...extra });
+    const ref = (u, about) => c(as(u), C1, 'vouches', about);
+    await assertFails(setDoc(ref('bob', 'alice'), v('bob')));
+    await assertFails(setDoc(ref('depu', 'alice'), v('depu')));      // suppléant sans passation
+    await assertFails(setDoc(ref('eve', 'alice'), v('eve')));
+    await assertFails(setDoc(ref('dele', 'dele'), v('dele')));
+    await assertFails(setDoc(ref('dele', 'alice'), v('prof')));
+    await assertFails(setDoc(ref('dele', 'alice'), v('dele', { public_key: 'Q'.repeat(88) })));
+    await assertSucceeds(setDoc(ref('dele', 'alice'), v('dele')));
+    await assertSucceeds(setDoc(ref('prof', 'dele'), v('prof')));
+    await assertSucceeds(getDoc(ref('bob', 'alice')));
+    await assertFails(getDoc(ref('pend', 'alice')));
+    await assertFails(deleteDoc(ref('bob', 'alice')));
+    await assertSucceeds(deleteDoc(ref('alice', 'alice')));
+  });
+
+  test('partage de clé : « fait pour telle clé » doit être vrai, absent accepté (ancienne appli)', async () => {
+    const s = (extra) => ({ epoch: 1, user_id: 'bob', from_user_id: 'dele', from_public_key: PK, iv: 'I'.repeat(16), wrapped: 'W'.repeat(40), ...extra });
+    const ref = c(as('dele'), C1, 'shares', '1_bob');
+    await assertFails(setDoc(ref, s({ to_public_key: 'Q'.repeat(88) })));
+    await assertSucceeds(setDoc(ref, s({ to_public_key: PK })));
+    await assertSucceeds(deleteDoc(ref));
+    await assertSucceeds(setDoc(ref, s()));
+  });
+
+  test('grande classe : nouvelle clé pour 36 membres, et validation après 30 changements de clé, par petits lots', async () => {
+    const ids = Array.from({ length: 35 }, (_, i) => `m${i}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const b = writeBatch(ctx.firestore());
+      ids.forEach((u, i) => b.set(doc(ctx.firestore(), 'users', u), { username: u, display_name: u, color: '#7c5cff', public_key: PK, created_at: Timestamp.now(), trusted: false, principal: false, role: 'student', class_id: C1, status: i ? 'active' : 'pending', sessions_after: 0 }));
+      for (let e = 3; e <= 32; e++) b.set(c(ctx.firestore(), C1, 'shares', `${e}_dele`), { epoch: e, user_id: 'dele' });
+      await b.commit();
+    });
+    const db = as('dele');
+    const share = (epoch, user_id) => ({ epoch, user_id, from_user_id: 'dele', from_public_key: PK, to_public_key: PK, iv: 'I'.repeat(16), wrapped: 'W'.repeat(40) });
+    const put = (b, list) => { list.forEach((s) => b.set(c(db, C1, 'shares', `${s.epoch}_${s.user_id}`), s)); return b; };
+    const perBatch = Number(fs.readFileSync(path.join(root, 'public/js/keyring.js'), 'utf8').match(/SHARES_PER_BATCH = (\d+)/)[1]);
+    const groups = (list) => Array.from({ length: Math.ceil(list.length / perBatch) }, (_, i) => list.slice(i * perBatch, (i + 1) * perBatch));
+    const [first, ...rest] = groups(['dele', ...ids.slice(1)].map((u) => share(2, u)));
+    await assertSucceeds(put(writeBatch(db).update(c(db, C1), { key_epoch: 2, 'key_check.2': 'A'.repeat(44) }), first).commit());
+    for (const g of rest) await assertSucceeds(put(writeBatch(db), g).commit());
+    const [now, ...older] = groups(Array.from({ length: 31 }, (_, i) => share(32 - i, 'm0')));
+    const b = writeBatch(db).update(userDoc(db, 'm0'), { status: 'active', invite_code: deleteField() })
+      .set(c(db, C1, 'vouches', 'm0'), { by: 'dele', public_key: PK, epoch: 2, proof: 'M'.repeat(44), created_at: serverTimestamp() });
+    await assertSucceeds(put(b, now).commit());
+    for (const g of older) await assertSucceeds(put(writeBatch(db), g).commit());
+  });
+
+  test('empreinte de la clé de classe : écrite une seule fois, avec la nouvelle clé', async () => {
+    const ref = c(as('dele'), C1);
+    const tag = (x) => x.repeat(44);
+    await assertFails(updateDoc(ref, { 'key_check.1': tag('A') }));                       // classe existante : pas après coup… sauf première clé
+    await assertFails(updateDoc(c(as('alice'), C1), { key_epoch: 2, 'key_check.2': tag('A') }));
+    await assertFails(updateDoc(ref, { key_epoch: 2, 'key_check.3': tag('A') }));
+    await assertSucceeds(updateDoc(ref, { key_epoch: 2, 'key_check.2': tag('A') }));
+    await assertFails(updateDoc(ref, { key_epoch: 3, key_check: { 2: tag('B'), 3: tag('C') } }));
+    await assertFails(updateDoc(ref, { 'key_check.2': tag('B') }));
+    await assertSucceeds(updateDoc(ref, { key_epoch: 3 }));                               // ancienne appli
+    await assertSucceeds(updateDoc(ref, { key_epoch: 4, 'key_check.4': tag('D') }));
+  });
+
+  test('première clé d\'une nouvelle classe : empreinte et partage dans le même lot', async () => {
+    const db = as('eve');
+    const b = writeBatch(db);
+    b.set(c(db, C2, 'shares', '1_eve'), { epoch: 1, user_id: 'eve', from_user_id: 'eve', from_public_key: PK, to_public_key: PK, iv: 'I'.repeat(16), wrapped: 'W'.repeat(40) });
+    b.update(c(db, C2), { key_check: { 1: 'A'.repeat(44) } });
+    await assertSucceeds(b.commit());
+    await assertFails(updateDoc(c(db, C2), { key_check: { 1: 'B'.repeat(44) } }));
+    // même en effaçant d'abord son propre partage pour faire comme si la classe était neuve
+    await assertSucceeds(deleteDoc(c(db, C2, 'shares', '1_eve')));
+    const again = writeBatch(db);
+    again.set(c(db, C2, 'shares', '1_eve'), { epoch: 1, user_id: 'eve', from_user_id: 'eve', from_public_key: PK, to_public_key: PK, iv: 'I'.repeat(16), wrapped: 'X'.repeat(40) });
+    again.update(c(db, C2), { key_check: { 1: 'B'.repeat(44) } });
+    await assertFails(again.commit());
+  });
+
+  test('clé privée : le coût de dérivation est enregistré, jamais abaissé', async () => {
+    const priv = (extra) => ({ enc_salt: 'S', enc_private_key: 'K'.repeat(40), priv_iv: 'V', ...extra });
+    await assertSucceeds(setDoc(doc(as('alice'), 'private', 'alice'), priv({ kdf_iter: 600000 })));
+    await assertFails(setDoc(doc(as('alice'), 'private', 'alice'), priv({ kdf_iter: 1000 })));
+    await assertFails(setDoc(doc(as('alice'), 'private', 'alice'), priv({ kdf_iter: '600000' })));
+  });
+
+  test('suppression du compte : l\'anti-spam « Écrire au créateur » s\'efface', async () => {
+    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'feedback_rate', 'alice'), { last: Timestamp.now() }));
+    await assertFails(deleteDoc(doc(as('bob'), 'feedback_rate', 'alice')));
+    await assertSucceeds(deleteDoc(doc(as('alice'), 'feedback_rate', 'alice')));
   });
 });

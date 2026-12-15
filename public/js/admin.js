@@ -1,11 +1,11 @@
-// Delegates' tools: dashboard, slow mode, banned words, welcome message, moderation log, mute and handover
+// Delegates' tools: dashboard, slow mode, banned words, welcome message, XP reset, moderation log, mute and handover
 // ("passation" to a deputy). Settings are encrypted like everything else; the rules check who may change them.
 import {
   onSnapshot, query, where, orderBy, limit, getDocs, getCountFromServer, updateDoc, setDoc, doc, writeBatch, serverTimestamp, Timestamp,
 } from 'firebase/firestore';
 import { db, sub, plain, classRef, userRef } from './fb.js';
 import { state, on, emit, isDelegate, isTeacher, memberName, channelsFor, CHANNELS } from './state.js';
-import { h, icon, modal, toast, toastError, confirmDialog, fmtDay, fmtTime } from './ui.js';
+import { h, icon, modal, toast, toastError, confirmDialog, fmtDay, fmtTime, busy } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
 
 let unsubs = [];
@@ -116,7 +116,7 @@ function pick(title, text, options) {
 
 // ------------------------------------------------------------ admin cards
 export function adminCards() {
-  return [dashboardCard(), slowCard(), filterCard(), welcomeCard(), logCard()];
+  return [dashboardCard(), slowCard(), filterCard(), welcomeCard(), xpCard(), logCard()];
 }
 
 function dashboardCard() {
@@ -179,7 +179,30 @@ function welcomeCard() {
     } }, 'Enregistrer'));
 }
 
-const ACTIONS = { delete: '🗑️ a supprimé un message de', pin: '📌 a épinglé un message de', unpin: '📌 a désépinglé un message de', mute: '🔇 a mis en sourdine', unmute: '🔈 a levé la sourdine de', kick: '🚪 a exclu', role: '⭐ a changé le rôle de', slow: '🐢 a réglé le mode lent', filter: '🚫 a modifié les mots interdits', welcome: '👋 a modifié le message d\'accueil', acting: '🤝 passation à' };
+/** Erases every stats/{uid} of the class (firestore.rules allows it to delegates, deputies and teachers): after a cheat,
+ *  everyone starts again from zero. The members' next XP is written as a new document (stats.js). */
+function xpCard() {
+  return h('div.admin-card.card',
+    h('h3', '🔄 XP de la classe'),
+    h('p.muted', 'En cas de triche, remets l\'XP, les séries et les badges de tout le monde à zéro. C\'est définitif.'),
+    h('button.btn.btn-danger.btn-sm', { type: 'button', onclick: async (e) => {
+      const btn = e.currentTarget;
+      if (!(await confirmDialog('Réinitialiser l\'XP de la classe ?', 'L\'XP, les séries, les badges et les défis de tous les membres repartent de zéro. Impossible de revenir en arrière.', { label: 'Tout remettre à zéro' }))) return;
+      busy(btn, true);
+      try {
+        const snap = await getDocs(sub(state.cls.id, 'stats'));
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const batch = writeBatch(db);
+          snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+        log('xp', '', `${snap.size} membre(s)`);
+        toast('XP de la classe remise à zéro', 'success');
+      } catch (err) { toastError(err); } finally { busy(btn, false); }
+    } }, 'Réinitialiser l\'XP de la classe'));
+}
+
+const ACTIONS = { delete: '🗑️ a supprimé un message de', pin: '📌 a épinglé un message de', unpin: '📌 a désépinglé un message de', mute: '🔇 a mis en sourdine', unmute: '🔈 a levé la sourdine de', kick: '🚪 a exclu', role: '⭐ a changé le rôle de', slow: '🐢 a réglé le mode lent', filter: '🚫 a modifié les mots interdits', welcome: '👋 a modifié le message d\'accueil', acting: '🤝 passation à', xp: '🔄 a remis à zéro l\'XP de la classe' };
 function logCard() {
   const list = h('div.post-list', h('div.spinner'));
   const card = h('div.admin-card.card.span-2', h('h3', '📜 Journal de modération'), h('p.muted', 'Chaque action de modération est enregistrée ici (visible par les délégués et les profs).'), list);

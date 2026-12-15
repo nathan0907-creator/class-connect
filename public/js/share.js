@@ -1,7 +1,7 @@
 // "Share to Class Connect" from another app (photos, PDF, a link…): the service worker keeps what was shared
 // (sw.js, share target in site.webmanifest), then this page asks where to send it.
 import { state, on, emit, isDelegate, CHANNELS, channelsFor } from './state.js';
-import { h, modal, toast, toastError, fmtSize } from './ui.js';
+import { h, modal, toast, toastError, fmtSize, confirmDialog } from './ui.js';
 import { openChatChannel, sendFile, insertInComposer } from './chat.js';
 import { openImport } from './timetable.js';
 
@@ -14,6 +14,8 @@ async function readShared() {
   const metaRes = await cache.match('share/meta');
   if (!metaRes) return null;
   const meta = await metaRes.json().catch(() => null);
+  // Only a fresh share is offered (one left behind, or planted earlier, is dropped).
+  if (!(Number(meta?.at) > Date.now() - 15 * 60e3)) { await caches.delete(CACHE); return null; }
   const files = [];
   for (const f of meta?.files || []) {
     const res = await cache.match(f.key);
@@ -41,6 +43,8 @@ async function offer() {
   const canImport = isDelegate() && files.length === 1 && /^(image\/|application\/pdf)/.test(files[0].type) && !/svg/i.test(files[0].type);
 
   const send = async (ch) => {
+    if (files.length && !(await confirmDialog(`Envoyer dans « ${CHANNELS[ch].label} » ?`,
+      `${files.length > 1 ? `Ces ${files.length} fichiers seront visibles` : 'Ce fichier sera visible'} par toute la classe, sous ton nom.`, { danger: false, label: 'Envoyer' }))) return;
     emit('goto', 'chat');
     openChatChannel(ch);
     try {
@@ -54,7 +58,11 @@ async function offer() {
   modal({
     title: '📤 Partager dans Class Connect',
     body: h('div.share-box',
-      files.length ? h('ul.share-files', files.map((f) => h('li', `${f.type.startsWith('image/') ? '🖼️' : f.type.startsWith('video/') ? '🎬' : f.type.startsWith('audio/') ? '🎧' : '📄'} ${f.name} · ${fmtSize(f.size)}`))) : null,
+      h('p.hint', '⚠️ Ce contenu vient d\'une autre appli ou d\'un site : regarde-le bien avant de l\'envoyer à ta classe.'),
+      files.length ? h('ul.share-files', files.map((f) => h('li',
+        // Preview of the images themselves (the name alone can be misleading).
+        f.type.startsWith('image/') && !/svg/i.test(f.type) ? h('img', { src: URL.createObjectURL(f), alt: '', style: { maxWidth: '96px', maxHeight: '96px', borderRadius: '8px', display: 'block' } }) : null,
+        `${f.type.startsWith('image/') ? '🖼️' : f.type.startsWith('video/') ? '🎬' : f.type.startsWith('audio/') ? '🎧' : '📄'} ${f.name} · ${fmtSize(f.size)}`))) : null,
       text ? h('blockquote.share-text', text.slice(0, 300)) : null,
       h('p.muted', 'Où veux-tu l\'envoyer ?')),
     actions: [

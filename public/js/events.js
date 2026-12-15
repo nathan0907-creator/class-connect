@@ -3,6 +3,7 @@ import { onSnapshot, addDoc, deleteDoc, doc, serverTimestamp } from 'firebase/fi
 import { sub, plain } from './fb.js';
 import { state, on, emit, isDelegate, isDeputy, isTeacher } from './state.js';
 import { $, h, icon, modal, toast, toastError, confirmDialog } from './ui.js';
+import { mustPass } from './guard.js';
 
 export const KINDS = {
   vacances: { emoji: '🏖️', label: 'Vacances' },
@@ -126,6 +127,8 @@ export function openEventForm(preset = '') {
         if (title.value.trim().length < 2) throw new Error('Donne un titre');
         if (!date.value) throw new Error('Choisis la date');
         if (daysUntil(date.value) < 0) throw new Error('La date est déjà passée');
+        // 🤖 The title is stored in clear and shown to the whole class: checked first.
+        await mustPass(title.value.trim());
         await addDoc(eventsCol(), { title: title.value.trim(), date: date.value, kind, author_id: state.me.id, created_at: serverTimestamp() });
         toast('Compte à rebours ajouté ⏳', 'success');
       } },
