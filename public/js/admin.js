@@ -156,6 +156,17 @@ async function saveSetting(id, data) {
   await setDoc(doc(sub(state.cls.id, 'settings'), id), { ...(await seal(`settings:${id}`, data)), updated_by: state.me.id, updated_at: serverTimestamp() });
 }
 
+/** Adds words to the class's banned list (words learned from a handled report). Returns the ones really added. */
+export async function addBanned(words) {
+  const have = new Set(settings.banned.map(norm));
+  const fresh = [...new Set(words.map((w) => txt(w, 40).trim()).filter((w) => w && !have.has(norm(w))))];
+  if (!fresh.length) return [];
+  const list = [...settings.banned, ...fresh].slice(0, 200);
+  await saveSetting('filter', { words: list });
+  log('filter', '', `appris : ${fresh.join(', ')}`.slice(0, 120));
+  return fresh;
+}
+
 function filterCard() {
   const area = h('textarea', { rows: 3, maxLength: 4000, value: settings.banned.join(', '), placeholder: 'Mots séparés par des virgules' });
   return h('div.admin-card.card',

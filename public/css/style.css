@@ -2542,3 +2542,5 @@ body:not(.can-pm) .dm-tabs { display: none; }
   #panel-timetable > * { flex: none; }
   #panel-timetable .timetable-wrap { flex: none; overflow: visible; min-height: auto; }
 }
+.role-badge.probation { color: var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); border-color: color-mix(in srgb, var(--gold) 40%, transparent); }
+.report-learn .learn-word { display: inline-flex; align-items: center; gap: 4px; margin: 2px 8px 2px 0; cursor: pointer; }

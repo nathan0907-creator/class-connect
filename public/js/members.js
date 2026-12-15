@@ -7,7 +7,7 @@ import { forgetPasskey } from './passkey.js';
 import { stopDevice } from './security.js';
 import { fingerprint, deriveAuthKey, clearKeys } from './crypto.js';
 import { sharesFor, shareRefFor, writeShares, SHARES_PER_BATCH, rotateKey } from './keyring.js';
-import { keyChanged, changedKeys, trustKey, vouchDoc, vouchRef, confirmKey } from './pins.js';
+import { pinned, keyChanged, changedKeys, trustKey, vouchDoc, vouchRef, confirmKey } from './pins.js';
 import { reportsCard, openReportsCount } from './moderation.js';
 import { showInvite, shareInvite } from './invite.js';
 import { adminCards, muteButton, actingButton, log } from './admin.js';
@@ -20,7 +20,7 @@ export function initMembers() {
   $$('[data-action="leave"]').forEach((b) => b.addEventListener('click', leave));
   $$('[data-action="delete-account"]').forEach((b) => b.addEventListener('click', deleteAccount));
   $$('[data-action="export-data"]').forEach((b) => b.addEventListener('click', exportMyData));
-  on('members', () => { renderMembers(); renderAdmin(); });
+  on('members', () => { renderMembers(); renderAdmin(); autoAdmit(); announceArrivals(); });
   on('profiles', () => { renderMembers(); renderAdmin(); });
   $$('[data-action="edit-profile"]').forEach((b) => b.addEventListener('click', openProfileEditor));
   on('presence', renderMembers);
@@ -158,6 +158,7 @@ function roleBadge(m) {
   if (m.role === 'teacher') return h('span.role-badge.teacher', m.principal ? '🎓 Prof principal' : '🎓 Professeur');
   if (m.role === 'delegate') return h('span.role-badge', '★ Délégué');
   if (m.role === 'deputy') return h('span.role-badge.deputy', '☆ Suppléant');
+  if (m.probation) return h('span.role-badge.probation', { title: 'Admis avec le code : ne voit pas encore les anciens messages' }, '🕒 À valider');
   if (m.trusted) return h('span.role-badge.trusted', '✓ Confiance');
   return h('span.role-badge.student', 'Élève');
 }
@@ -321,7 +322,7 @@ function renderAdmin() {
 
   const invite = h('div.admin-card.card.tilt.span-2',
     h('h3', icon('rocket'), ' Invitations'),
-    h('p.muted', 'Chaque demande devra être validée ici. Vérifie en vrai l\'identité des professeurs avant de les accepter.'),
+    h('p.muted', 'Un élève qui entre avec le code est admis tout de suite et toute la classe est prévenue, mais il ne lit les anciens messages qu\'après ta validation. Les professeurs attendent ton accord : vérifie leur identité en vrai.'),
     h('div.invite-grid',
       codeBlock('Code élèves', 'invite_code', 'student', 'À partager avec tes camarades.'),
       codeBlock('Code professeurs', 'teacher_code', 'teacher', 'À donner uniquement aux professeurs : ils accéderont à la salle des profs et au canal Profs & élèves.')));
@@ -335,6 +336,15 @@ function renderAdmin() {
       h('button.btn.btn-sm.btn-ghost', { onclick: () => removeMember(m, false) }, 'Refuser'),
       h('button.btn.btn-sm.btn-primary', { onclick: (e) => approve(m, e.currentTarget) }, h('span', 'Accepter')))))
       : h('p.muted', 'Aucune demande. Partage le code d\'invitation !'));
+  const prob = active().filter((m) => m.probation);
+  const probationCard = prob.length ? h('div.admin-card.card.tilt.span-2',
+    h('h3', '🕒 Nouveaux à valider ', h('b.count', prob.length)),
+    h('p.muted', 'Admis avec le code : ils lisent les nouveaux messages, pas les anciens. Valide-les quand tu es sûr que ce sont bien des élèves de la classe.'),
+    h('div.pending-list', prob.map((m) => h('div.pending-item',
+      avatar(m, 40),
+      h('div.pi-info', h('b', m.display_name), h('small', '@' + m.username)),
+      h('button.btn.btn-sm.btn-ghost', { onclick: () => removeMember(m, true) }, 'Exclure'),
+      h('button.btn.btn-sm.btn-primary', { onclick: (e) => validate(m, e.currentTarget) }, h('span', 'Valider')))))) : null;
 
   const others = active().filter((m) => m.id !== state.me.id);
   const all = active();
@@ -389,7 +399,7 @@ function renderAdmin() {
       finally { busy(e.currentTarget, false); }
     } }, 'Renouveler la clé'));
 
-  root.replaceChildren(invite, pendingCard, reportsCard(), crew, ...adminCards(), settings, security);
+  root.replaceChildren(invite, ...(probationCard ? [probationCard] : []), pendingCard, reportsCard(), crew, ...adminCards(), settings, security);
   enableTilt(root);
 }
 
@@ -410,7 +420,7 @@ export async function approve(m, btn) {
     await Promise.all(old.docs.map((d) => deleteDoc(d.ref)));
     const batch = writeBatch(db);
     // The invite code they joined with is dropped at the same time (a teacher's code must not stay readable).
-    batch.update(userRef(m.id), { status: 'active', invite_code: deleteField() });
+    batch.update(userRef(m.id), { status: 'active', invite_code: deleteField(), probation: deleteField() });
     const shares = await sharesFor(m.id, m.public_key);
     shares.slice(0, SHARES_PER_BATCH).forEach((s) => batch.set(shareRefFor(s.epoch, m.id), s));
     // Tells the other devices that this key was approved (otherwise they would refuse a key that changed).
@@ -492,4 +502,66 @@ async function togglePrincipal(m) {
   if (!ok) return;
   try { await updateDoc(userRef(m.id), { principal: on }); toast(on ? 'Prof principal nommé 🎓' : 'Rôle retiré', 'success'); }
   catch (err) { toastError(err); }
+}
+
+/**
+ * A student who joined with the class code is let in right away by the first delegate's app that sees the request:
+ * the class key is renewed first, and the newcomer only gets the new one, so the messages sent before stay unreadable
+ * for them until a delegate validates them (validate). Teachers, and members coming back with a new key (password
+ * reset), still wait for a delegate's decision.
+ */
+const admitting = new Set();
+async function autoAdmit() {
+  if (!isDelegate() || !state.cls || !state.classKeys.has(state.cls.key_epoch)) return;
+  for (const m of pending()) {
+    if (m.role !== 'student' || pinned(m.id) || admitting.has(m.id)) continue;
+    admitting.add(m.id);
+    // two delegates online: the one whose turn comes first does it, the other sees the member already active
+    await new Promise((r) => setTimeout(r, 500 + Math.random() * 2500));
+    try {
+      const fresh = plainDoc(await getDoc(userRef(m.id)));
+      if (fresh?.status !== 'pending' || fresh.class_id !== state.cls.id || fresh.role !== 'student') continue;
+      await rotateKey();
+      const epoch = state.cls.key_epoch;
+      const share = (await sharesFor(m.id, fresh.public_key)).find((s) => s.epoch === epoch);
+      const batch = writeBatch(db);
+      batch.update(userRef(m.id), { status: 'active', invite_code: deleteField(), probation: true });
+      if (share) batch.set(shareRefFor(epoch, m.id), share);
+      await batch.commit();
+      trustKey(fresh);
+      log('admit', m.id);
+    } catch (err) { console.warn('Admission automatique', err); admitting.delete(m.id); }
+  }
+}
+const plainDoc = (snap) => (snap.exists() ? { id: snap.id, ...snap.data() } : null);
+
+/** Validation of a member admitted with the code: the keys of the older messages, then the "probation" mark goes. */
+async function validate(m, btn) {
+  busy(btn, true);
+  try {
+    const have = new Set((await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', m.id)))).docs.map((d) => d.data().epoch));
+    const shares = (await sharesFor(m.id, m.public_key)).filter((s) => !have.has(s.epoch));
+    await writeShares(shares);
+    await updateDoc(userRef(m.id), { probation: deleteField() });
+    toast(`${m.display_name} est validé : il peut lire tout l'historique ✅`, 'success');
+  } catch (err) { toastError(err); busy(btn, false); }
+}
+
+/** Everybody is told when someone arrives (also the ones who were away: shown at their next visit). */
+function announceArrivals() {
+  if (!state.cls || !state.me || state.me.status !== 'active') return;
+  const key = `cc-arrivals-${state.cls.id}`;
+  let seen;
+  try { seen = JSON.parse(localStorage.getItem(key) || 'null'); } catch { seen = null; }
+  const now = active().map((m) => m.id);
+  if (!seen) { try { localStorage.setItem(key, JSON.stringify(now)); } catch { /* ignore */ } return; }   // first visit: no flood
+  const fresh = active().filter((m) => !seen.includes(m.id) && m.id !== state.me.id);
+  for (const m of fresh) {
+    toast(m.probation ? `👋 ${m.display_name} vient de rejoindre la classe (pas encore validé·e par un délégué)` : `👋 ${m.display_name} a rejoint la classe`, 'info', 9000);
+  }
+  if (fresh.length || now.length !== seen.length) { try { localStorage.setItem(key, JSON.stringify(now)); } catch { /* ignore */ } }
+  if (state.me.probation && !sessionStorage.getItem('cc-probation-told')) {
+    sessionStorage.setItem('cc-probation-told', '1');
+    toast('Bienvenue ! Tu lis les nouveaux messages. Les anciens s\'afficheront quand un délégué t\'aura validé.', 'info', 10000);
+  }
 }

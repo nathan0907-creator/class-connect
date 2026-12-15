@@ -170,6 +170,17 @@ describe('NIVEAU 3 — attaques poussées', () => {
       await assertFails(updateDoc(doc(as('pend'), 'users', 'pend'), { status: 'active' }));
       await assertSucceeds(updateDoc(doc(as('dele'), 'users', 'pend'), { status: 'active' }));
     });
+    test('admission automatique « à valider » : seul un délégué l\'accorde et la retire, jamais l\'élève lui-même', async () => {
+      await assertFails(updateDoc(doc(as('pend'), 'users', 'pend'), { status: 'active', probation: true }));
+      await assertFails(updateDoc(doc(as('alice'), 'users', 'pend'), { status: 'active', probation: true }));
+      await assertFails(updateDoc(doc(as('dele'), 'users', 'pend'), { status: 'active', probation: 'oui' }));
+      await assertSucceeds(updateDoc(doc(as('dele'), 'users', 'pend'), { status: 'active', probation: true }));
+      await assertFails(updateDoc(doc(as('pend'), 'users', 'pend'), { probation: deleteField() }));
+      await assertFails(updateDoc(doc(as('pend'), 'users', 'pend'), { display_name: 'Pend', probation: false }));
+      await assertSucceeds(updateDoc(doc(as('pend'), 'users', 'pend'), { display_name: 'Pend' }));
+      await assertFails(updateDoc(doc(as('alice'), 'users', 'pend'), { probation: deleteField() }));
+      await assertSucceeds(updateDoc(doc(as('dele'), 'users', 'pend'), { probation: deleteField() }));
+    });
     test('un délégué d\'une autre classe n\'a aucun pouvoir ici', async () => {
       await assertFails(updateDoc(doc(as('eve'), 'users', 'pend'), { status: 'active' }));
       await assertFails(updateDoc(doc(as('eve'), 'users', 'alice'), { role: 'delegate' }));

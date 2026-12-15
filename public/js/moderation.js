@@ -9,6 +9,8 @@ import {
 import { sub, plain } from './fb.js';
 import { state, emit, memberName, memberRawName, isDelegate, isTeacher, isPrincipal, CHANNELS, channelsFor } from './state.js';
 import { decryptMessage } from './chat.js';
+import { learnFromReport } from './modbot.js';
+import { addBanned } from './admin.js';
 import { h, icon, modal, toast, fmtDay, fmtTime } from './ui.js';
 
 export const REASONS = {
@@ -161,6 +163,9 @@ function showReport(r) {
       check);
   }));
   const involved = r.reported_id === state.me.id;
+  // Words the filter should learn from this report (added when the report is marked as handled)
+  const learned = [...new Map((Array.isArray(r.evidence) ? r.evidence : []).filter((e) => e?.reported && typeof e.text === 'string')
+    .flatMap((e) => learnFromReport(e.text)).map((x) => [x.variant, x])).values()];
   modal({
     title: `Signalement : ${REASONS[r.reason] || r.reason}`,
     wide: true,
@@ -168,6 +173,10 @@ function showReport(r) {
       h('p.muted', `Visant ${memberName(r.reported_id)} · signalé par ${memberName(r.reporter_id)} le ${new Date(r.created_at).toLocaleString('fr-FR')}`),
       r.comment ? h('blockquote', r.comment) : null,
       transcript,
+      learned.length && r.status === 'open' && isDelegate() ? h('p.report-learn', '🧠 Le filtre va apprendre : ',
+        ...learned.map((x) => h('label.learn-word', h('input', { type: 'checkbox', checked: true, onchange: (e) => { x.off = !e.target.checked; } }),
+          ' ', h('b', `« ${x.variant} »`), ` (= ${x.word}) `)),
+        h('br'), h('small', 'Les mots cochés seront bloqués dans la classe quand tu marqueras le signalement comme traité.')) : null,
       involved ? h('p.report-notice', 'Ce signalement te concerne : un autre délégué doit le traiter.') : null,
       h('p.report-notice', 'Conduite à tenir : parles-en à un adulte (CPE, professeur principal). Si des faits graves sont en jeu, contactez le 3018 ou la police avec la preuve téléchargée.')),
     actions: [
@@ -175,7 +184,13 @@ function showReport(r) {
       ...(involved ? [] : [{
         label: r.status === 'open' ? 'Marquer comme traité' : 'Rouvrir',
         variant: 'btn-primary',
-        onClick: () => updateDoc(doc(sub(state.cls.id, 'reports'), r.id), { status: r.status === 'open' ? 'handled' : 'open', handled_by: state.me.id }),
+        onClick: async () => {
+          await updateDoc(doc(sub(state.cls.id, 'reports'), r.id), { status: r.status === 'open' ? 'handled' : 'open', handled_by: state.me.id });
+          if (r.status === 'open' && learned.length && isDelegate()) {
+            const added = await addBanned(learned.filter((x) => !x.off).map((x) => x.variant)).catch(() => []);
+            if (added.length) toast(`🧠 Appris : ${added.join(', ')} (Délégué → Mots interdits pour retirer)`, 'success', 8000);
+          }
+        },
       }]),
     ],
   });

@@ -35,6 +35,8 @@ export function trustKey(m) {
   if (classId) storePin(classId, m.id, m.public_key);
 }
 /** The key of that member isn't the one this device knew (nothing is said for someone never seen before). */
+/** This device already knew a key for that member (so they were in the class before). */
+export const pinned = (id) => pins.has(id);
 export const keyChanged = (m) => !!m?.public_key && m.id !== state.me?.id && pins.has(m.id) && pins.get(m.id) !== m.public_key;
 /** Members in the class whose key changed and that nobody vouched for yet. */
 export const changedKeys = () => [...state.members.values()].filter((m) => m.status === 'active' && keyChanged(m));

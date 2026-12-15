@@ -213,10 +213,10 @@ service cloud.firestore {
     // ---------------------------------------------------------------- users
     function userKeys() {
       return request.resource.data.keys().hasOnly(['username', 'display_name', 'color', 'public_key', 'class_id',
-        'role', 'status', 'created_at', 'invite_code', 'trusted', 'principal', 'muted_until', 'acting_until', 'sessions_after']);
+        'role', 'status', 'created_at', 'invite_code', 'trusted', 'principal', 'muted_until', 'acting_until', 'sessions_after', 'probation']);
     }
     // Leaving a class (or being removed) ends any mute and any handover: nothing carries over to another class.
-    function cleared(a) { return a.get('muted_until', null) == null && a.get('acting_until', null) == null; }
+    function cleared(a) { return a.get('muted_until', null) == null && a.get('acting_until', null) == null && a.get('probation', false) == false; }
     // The invitation behind a join request. Its code is in join_codes/{me} (same batch), or on the user document for an
     // app not updated yet (dropped right after, and at the approval).
     function joinInvite(a) {
@@ -252,7 +252,7 @@ service cloud.firestore {
             && !exists(classPath(a.class_id))
             && getAfter(classPath(a.class_id)).data.created_by == uid())
         // leave the class (the "trusted" flag is dropped)
-        || (onlyChanged(['class_id', 'status', 'role', 'invite_code', 'trusted', 'principal', 'muted_until', 'acting_until']) && a.class_id == null && a.status == 'none'
+        || (onlyChanged(['class_id', 'status', 'role', 'invite_code', 'trusted', 'principal', 'muted_until', 'acting_until', 'probation']) && a.class_id == null && a.status == 'none'
             && a.role == 'student' && notTrusted(a) && notPrincipal(a) && cleared(a))
       );
     }
@@ -261,8 +261,13 @@ service cloud.firestore {
       let a = request.resource.data;
       return userId != uid() && b.class_id != null && isDelegate(b.class_id) && (
         // approval: the invite code used to join is dropped at the same time (a teacher's code must not stay readable)
-        (onlyChanged(['status', 'invite_code']) && b.status == 'pending' && a.status == 'active' && a.get('invite_code', null) == null)
-        || (onlyChanged(['class_id', 'status', 'role', 'trusted', 'principal', 'muted_until', 'acting_until']) && a.class_id == null && a.status == 'none'
+        // (automatic admission of a student who joined with the code: "probation" = not validated yet, the app gives
+        // them the keys of the new messages only)
+        (onlyChanged(['status', 'invite_code', 'probation']) && b.status == 'pending' && a.status == 'active' && a.get('invite_code', null) == null
+            && (!('probation' in a) || (a.probation == true && b.role == 'student')))
+        // validation of an admitted student: the app hands over the keys of the older messages at the same time
+        || (onlyChanged(['probation']) && b.status == 'active' && !('probation' in a))
+        || (onlyChanged(['class_id', 'status', 'role', 'trusted', 'principal', 'muted_until', 'acting_until', 'probation']) && a.class_id == null && a.status == 'none'
             && a.role == 'student' && notTrusted(a) && notPrincipal(a) && cleared(a))
         // student roles: élève / suppléant / délégué
         || (onlyChanged(['role']) && b.status == 'active' && b.role != 'teacher' && a.role in ['student', 'deputy', 'delegate'])
@@ -1386,7 +1391,7 @@ service cloud.firestore {
         allow read: if isDelegate(cid) || isTeacher(cid);
         allow create: if isStaff(cid)
           && request.resource.data.keys().hasOnly(['action', 'target', 'channel', 'detail', 'by', 'at'])
-          && request.resource.data.action in ['delete', 'pin', 'unpin', 'mute', 'unmute', 'kick', 'role', 'slow', 'filter', 'welcome', 'acting', 'xp']
+          && request.resource.data.action in ['delete', 'pin', 'unpin', 'mute', 'unmute', 'kick', 'role', 'slow', 'filter', 'welcome', 'acting', 'xp', 'admit']
           && request.resource.data.by == uid() && request.resource.data.at == request.time
           && str(request.resource.data.target, 0, 128) && str(request.resource.data.channel, 0, 40) && str(request.resource.data.detail, 0, 200);
         // a message pinned / unpinned again rewrites its pin record (a deletion record is never rewritten)

@@ -798,3 +798,44 @@ export async function explicitFrame(video) {
     return (s.Porn || 0) + (s.Hentai || 0) > 0.55 || (s.Sexy || 0) > 0.85;
   } catch { return false; }
 }
+
+// ------------------------------------------------------------------------------------------- learning from reports
+// A reported message is compared with the known insults: a word written in a way the filter didn't know (« mrd »,
+// « merdre », « m3rdd ») or one it only questioned (mild words: « tu es sûr ? ») is proposed for the class's banned
+// list. The delegate who handles the report confirms by doing so: a report alone never bans anything.
+const BASES = [...new Set(WORDS.filter((g) => g.severity >= 1).flatMap((g) => g.words)
+  .filter((w) => !w.includes(' ')).map((w) => looseSquash(w.replace(/\*$/, ''))).filter((w) => w.length >= 4))];   // squashed like the tokens
+const skeleton = (s) => s.replace(/[aeiouy]/g, '');
+function distance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+/** Words of a reported text worth adding to the banned list: [{ variant (as written), word (the insult it looks like) }]. */
+export function learnFromReport(text) {
+  const out = new Map();
+  if (typeof text !== 'string') return [];
+  const raw = text.toLowerCase().split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}@$€]+|[^\p{L}\p{N}@$€]+$/gu, '')).filter((w) => w.length >= 3 && w.length <= 24);
+  for (const w of raw) {
+    const t = normalize(w).replace(/\s+/g, '');
+    if (!t || t.length < 3 || COMMON_WORDS.has(t) || allowed(t, t)) continue;
+    const res = analyzeText(w);
+    if (res.level >= 2) continue;                                   // already blocked everywhere
+    if (res.level === 1) { out.set(w, res.matches[0]?.word || t); continue; }   // only questioned so far
+    // a disguised word (digits, symbols, a letter repeated, no vowels) may be further from the insult than a plain one
+    const disguised = /[0-9@$€*]/.test(w) || /(.)\1\1/.test(w) || t.replace(/[^aeiouy]/g, '').length <= 1;
+    for (const b of BASES) {
+      const close = disguised
+        ? (t.length >= 4 && distance(t, b, b.length >= 7 ? 2 : 1) <= (b.length >= 7 ? 2 : 1))
+          || (skeleton(t) === skeleton(b) && skeleton(t).length >= 3)
+        : t.length >= 5 && (b.length >= 6 || t.length === b.length) && t[0] === b[0] && t.at(-2) === b.at(-2) && distance(t, b, 1) <= 1;
+      if (close) { out.set(w, b); break; }
+    }
+  }
+  return [...out].map(([variant, word]) => ({ variant, word }));
+}
