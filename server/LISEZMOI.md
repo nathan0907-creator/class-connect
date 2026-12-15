@@ -29,7 +29,7 @@ Il doit tourner sur un PC **allumé et connecté à Internet** en permanence (un
    `class-connect-push` : il démarre à chaque allumage et redémarre tout seul s'il plante.
 5. Suivre ce qui se passe : `sudo journalctl -u class-connect-push -f` (Ctrl+C pour quitter, le service continue).
 
-Mettre à jour plus tard : refais l'étape 2 dans un dossier temporaire, copie `push-server.mjs` dans `~/class-connect-push/`,
+Mettre à jour plus tard : refais l'étape 2 dans un dossier temporaire, copie tous les fichiers `.mjs` dans `~/class-connect-push/`,
 puis `sudo systemctl restart class-connect-push`.
 
 Si c'est un portable : pour qu'il ne se mette pas en veille capot fermé, mets `HandleLidSwitch=ignore` dans

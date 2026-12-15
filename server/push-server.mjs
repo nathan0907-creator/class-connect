@@ -11,6 +11,8 @@ import { initializeApp, cert } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { clockIn, inQuiet, weekLetter, digestText } from './clock.mjs';
+import { DATABASE_URL, syncMembers, tokenAllowed } from './members.mjs';
+import { runCleanup } from './cleanup.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const KEY_FILE = process.env.CC_KEY_FILE || path.join(here, 'service-account.json');
@@ -29,7 +31,7 @@ if (!fs.existsSync(KEY_FILE)) {
   console.error(`\n❌ Clé introuvable : ${KEY_FILE}\n   Suis l'étape 2 du fichier LISEZMOI.md (télécharger la clé du compte de service).\n`);
   process.exit(1);
 }
-initializeApp({ credential: cert(JSON.parse(fs.readFileSync(KEY_FILE, 'utf8'))) });
+initializeApp({ credential: cert(JSON.parse(fs.readFileSync(KEY_FILE, 'utf8'))), databaseURL: DATABASE_URL });
 const db = getFirestore();
 
 // ------------------------------------------------------------ in-memory copies (kept up to date live)
@@ -38,6 +40,8 @@ const tokens = new Map();   // docId -> { uid, token }
 const classes = new Map();  // cid -> name
 const weekA = new Map();    // cid -> "YYYY-MM-DD" of a week A day (timetables alternating A/B weeks)
 const ready = { users: false, tokens: false, classes: false };
+let membersTimer = null;
+let membersOk = false;      // told to the GitHub passage, which does it otherwise
 
 function watch(name, ref, onSnap) {
   ref.onSnapshot((snap) => {
@@ -51,11 +55,23 @@ watch('users', db.collection('users').where('status', '==', 'active'), (snap) =>
     if (c.type === 'removed') users.delete(c.doc.id);
     else users.set(c.doc.id, c.doc.data());
   }
+  clearTimeout(membersTimer);
+  membersTimer = setTimeout(updateMembers, 1000);
 });
+
+// The classes' member lists for the Realtime Database rules (presence, « … écrit », whiteboard).
+function updateMembers() {
+  syncMembers(users).then((n) => { membersOk = true; if (n) log(`👥 listes de membres : ${n} changement(s)`); })
+    .catch((err) => { membersOk = false; log('⚠ listes de membres :', err.message); });
+}
+setInterval(updateMembers, 10 * 60_000);
+// Daily clean-up (expired messages, calls, leftovers of deleted accounts): once a day, whichever server comes first.
+setTimeout(() => runCleanup(db, log), 60_000);
+setInterval(() => runCleanup(db, log), 3600e3);
 watch('tokens', db.collection('push_tokens'), (snap) => {
   for (const c of snap.docChanges()) {
     if (c.type === 'removed') tokens.delete(c.doc.id);
-    else tokens.set(c.doc.id, { uid: c.doc.get('uid'), token: c.doc.get('token'), quiet: c.doc.get('quiet') || null, digest: !!c.doc.get('digest'), tz: c.doc.get('tz') || 'Europe/Paris' });
+    else tokens.set(c.doc.id, { uid: c.doc.get('uid'), token: c.doc.get('token'), at: c.doc.get('updated_at')?.seconds || 0, quiet: c.doc.get('quiet') || null, digest: !!c.doc.get('digest'), tz: c.doc.get('tz') || 'Europe/Paris' });
   }
 });
 watch('classes', db.collection('classes'), (snap) => {
@@ -94,7 +110,8 @@ async function notifyClass(cid, channel, ch, msg) {
   // The encrypted message itself travels with the notification: the phone decrypts it with its class key
   // and shows the real text. This server still can't read it. (FCM payloads are limited to 4 KB.)
   if (typeof msg.ciphertext === 'string' && msg.ciphertext.length <= 3000) {
-    Object.assign(data, { cid, channel, epoch: String(msg.epoch), user_id: msg.user_id, iv: msg.iv, ciphertext: msg.ciphertext });
+    Object.assign(data, { cid, channel, epoch: String(msg.epoch), user_id: msg.user_id, iv: msg.iv, ciphertext: msg.ciphertext,
+      ...(msg.kind ? { msg_kind: String(msg.kind) } : {}) });
   }
   await sendTo(recipients, data, `${classes.get(cid) || cid} · ${ch.label}`);
 }
@@ -133,7 +150,7 @@ async function notifyDM(cid, threadRef, msg) {
 
 async function sendTo(recipients, data, label) {
   // Quiet hours: nothing is sent to that device during the range it chose.
-  await sendTokens([...tokens].filter(([, t]) => recipients.has(t.uid) && !inQuiet(t)), data, label);
+  await sendTokens([...tokens].filter(([, t]) => recipients.has(t.uid) && tokenAllowed(t, users.get(t.uid)) && !inQuiet(t)), data, label);
 }
 
 async function sendTokens(targets, data, label) {
@@ -172,7 +189,9 @@ async function deliver(ref) {
   const cid = ref.parent.parent.id;
   const author = users.get(m.user_id);
   const ch = CHANNELS[m.channel];
-  const allowed = author && author.class_id === cid && ch && ch.canRead(author.role)
+  // A muted member's scheduled messages are dropped too (the mute must not be bypassed by scheduling).
+  const muted = (author?.muted_until?.toMillis?.() || 0) > Date.now();
+  const allowed = author && author.class_id === cid && ch && ch.canRead(author.role) && !muted
     && (m.channel !== 'announcements' || ['delegate', 'deputy', 'teacher'].includes(author.role));
   const batch = db.batch();
   if (allowed) {
@@ -182,7 +201,7 @@ async function deliver(ref) {
   }
   batch.delete(ref);
   await batch.commit();
-  log(allowed ? `⏰ message programmé envoyé (${classes.get(cid) || cid})` : '⏰ message programmé annulé : l\'auteur n\'a plus accès au canal');
+  log(allowed ? `⏰ message programmé envoyé (${classes.get(cid) || cid})` : '⏰ message programmé annulé : l\'auteur n\'a plus accès au canal ou est en sourdine');
 }
 db.collectionGroup('scheduled').where('send_at', '>', Timestamp.fromMillis(0)).onSnapshot((snap) => {
   for (const c of snap.docChanges()) {
@@ -221,7 +240,7 @@ db.collectionGroup('reminders').where('at', '>', Timestamp.fromMillis(0)).onSnap
 
 log('🚀 Serveur de notifications Class Connect démarré. Laisse cette fenêtre ouverte.');
 // "I'm alive", every minute: while this server runs, the GitHub passage (cron.mjs) leaves the work to it.
-const heartbeat = () => db.doc('server_state/push').set({ at: FieldValue.serverTimestamp() }).catch(() => {});
+const heartbeat = () => db.doc('server_state/push').set({ at: FieldValue.serverTimestamp(), members: membersOk }).catch(() => {});
 heartbeat();
 setInterval(heartbeat, 60_000);
 // ------------------------------------------------------------ morning summary (7:00 on each device's clock)
@@ -256,7 +275,7 @@ async function morningDigest() {
     const body = await classDigest(u.class_id, clock);
     if (!body) continue;
     // Every device of this person that asked for the summary and isn't in its quiet hours.
-    const targets = [...tokens].filter(([, x]) => x.uid === t.uid && x.digest && !inQuiet(x, now));
+    const targets = [...tokens].filter(([, x]) => x.uid === t.uid && x.digest && tokenAllowed(x, u) && !inQuiet(x, now));
     await sendTokens(targets, { title: '☀️ Bonjour ! Ta journée', body, tag: 'cc-digest', url: `${SITE}?panel=timetable`, kind: 'digest' },
       `${classes.get(u.class_id) || u.class_id} · résumé du matin`).catch((err) => log('⚠ résumé du matin :', err.message));
   }
