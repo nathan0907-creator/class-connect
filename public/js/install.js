@@ -11,7 +11,7 @@ const remember = (v) => { try { localStorage.setItem(INSTALLED, v); } catch { /*
 
 export function initInstall() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker', err));
+    navigator.serviceWorker.register('sw.js').then(keepUpToDate).catch((err) => console.warn('Service worker', err));
   }
   // "Installer l'application" button (Classe → Membres): hidden once the app runs installed.
   $$('[data-action="install"]').forEach((b) => {
@@ -91,4 +91,28 @@ async function install() {
   e.prompt();
   const { outcome } = await e.userChoice;
   if (outcome !== 'accepted') toast('Pas de souci : on te le reproposera au prochain démarrage.');
+}
+
+/**
+ * New version published → the app reloads itself, so nobody stays on an old version for days (installed apps are
+ * rarely closed). It checks when the app comes back to the screen and every 30 min; the reload waits for a quiet
+ * moment: never during a call or while something is being typed.
+ */
+function keepUpToDate(reg) {
+  const hadController = !!navigator.serviceWorker.controller;
+  const check = () => reg.update().catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  setInterval(check, 30 * 60 * 1000);
+  let pending = false;
+  const busy = () => document.querySelector('.call-screen:not([hidden])')
+    || [...document.querySelectorAll('textarea, input[type="text"]')].some((el) => el.value.trim() && el.offsetParent);
+  const reloadWhenQuiet = () => {
+    if (!busy() || document.hidden) { location.reload(); return; }
+    setTimeout(reloadWhenQuiet, 20000);
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || pending) return;   // first install: nothing old to replace
+    pending = true;
+    reloadWhenQuiet();
+  });
 }
