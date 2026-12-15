@@ -28,7 +28,7 @@ export function createBackdrop(canvas) {
 
   const eco = () => quality === 'eco';
   const wanted = () => Math.round((mode === 'app' ? 16 : mode === 'gate' ? 30 : 46) * (eco() ? 0.5 : 1) * Math.min(1.4, Math.max(0.6, W / 1200)));
-  const fps = () => (mode === 'app' ? (eco() ? 12 : 22) : (eco() ? 24 : 40));
+  const fps = () => (mode === 'app' ? (eco() ? 8 : 14) : (eco() ? 20 : 30));
 
   function petal(anywhere) {
     const depth = 0.45 + Math.random() * 0.75;   // far petals are smaller and slower
@@ -216,7 +216,7 @@ export function createBackdrop(canvas) {
 
   function resize() {
     if (skin !== 'sakura') return;
-    ratio = Math.min(window.devicePixelRatio || 1, eco() ? 1 : 1.5);
+    ratio = 1;   // the painting is soft: full resolution only made each frame 2 to 4 times heavier
     W = Math.max(1, Math.round(innerWidth * ratio)); H = Math.max(1, Math.round(innerHeight * ratio));
     canvas.width = W; canvas.height = H;
     clouds = []; stars = [];

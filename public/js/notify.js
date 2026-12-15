@@ -88,7 +88,7 @@ async function toggle() {
 /** Shows a notification only when the page is not being looked at. */
 export async function notify(title, body, tag) {
   if (!notifyOn() || !document.hidden) return;
-  const options = { body, tag, renotify: true, icon: 'img/icon-192.png', badge: 'img/icon-192.png', data: { url: location.href } };
+  const options = { body, tag, renotify: true, icon: 'img/icon-192-v2.png', badge: 'img/icon-192-v2.png', data: { url: location.href } };
   try {
     // Android only allows notifications through the service worker.
     const reg = await navigator.serviceWorker?.getRegistration();

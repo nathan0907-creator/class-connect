@@ -69,9 +69,9 @@ html[data-skin="glass"] .wallpaper {
 }
 /* the ribbons are alive: they slowly float, turn and change colour (transform + filter on one layer: cheap for the GPU) */
 html[data-skin="glass"] .wallpaper::before {
-  content: ''; position: absolute; inset: -8%; will-change: transform, filter;
+  content: ''; position: absolute; inset: -8%; will-change: transform;
   background: url("../img/bg-glass-wide.webp") center / cover no-repeat;
-  animation: glass-float 34s ease-in-out infinite alternate, glass-hue 22s ease-in-out infinite alternate;
+  animation: glass-float 34s ease-in-out infinite alternate;   /* no colour animation: a moving filter re-blurred every glass panel at each frame */
 }
 @media (max-aspect-ratio: 4/5) {
   html[data-skin="glass"] .wallpaper::before { background-image: url("../img/bg-glass-tall.webp"); }
@@ -89,7 +89,8 @@ html[data-skin="glass"] .vignette::after {
   background-size: 250% 100%; animation: glass-sweep 14s ease-in-out infinite; mix-blend-mode: screen;
 }
 @keyframes glass-sweep { 0%, 15% { background-position: 130% 0; } 60%, 100% { background-position: -30% 0; } }
-html[data-skin="glass"] body.eco .wallpaper::before { animation-duration: 90s, 60s; }
+html[data-skin="glass"] body.eco .wallpaper::before { animation: none; }
+html[data-skin="glass"] body.eco .vignette::after { display: none; }
 html[data-skin="glass"] body.eco .wallpaper > i:last-child::after { display: none; }
 html[data-skin="glass"] body.calm .wallpaper::before, html[data-skin="glass"] body.calm .wallpaper > i:last-child::after { animation: none; }
 @media (prefers-reduced-motion: reduce) {
@@ -98,7 +99,7 @@ html[data-skin="glass"] body.calm .wallpaper::before, html[data-skin="glass"] bo
 html[data-skin="glass"] .wallpaper i {
   position: absolute; display: block; width: var(--s); aspect-ratio: 1; border-radius: 50%;
   background: radial-gradient(closest-side, var(--c) 0%, color-mix(in srgb, var(--c) 55%, transparent) 45%, transparent 100%);
-  filter: blur(40px); opacity: var(--o, .6); will-change: transform;
+  opacity: var(--o, .6);   /* no blur filter: the radial gradient is already soft */
   animation: var(--blob-anim, glass-drift-1) var(--blob-dur, 70s) ease-in-out infinite alternate;
 }
 html[data-skin="glass"] .wallpaper i:nth-child(1) { --c: #0a84ff; --s: 64vmax; --o: .58; left: -16vmax; top: -22vmax; }
@@ -542,12 +543,7 @@ html[data-skin="glass"] .legal-footer a:hover { color: #fff; }
 /* the blobs stay put and lose their filter (the radial gradient is already soft): no layer to keep in GPU memory */
 html[data-skin="glass"] body.eco .wallpaper i { animation: none; filter: none; will-change: auto; }
 html[data-skin="glass"] body.eco .hero .app-logo img { animation: none; }
-html[data-skin="glass"] body.eco .panel,
-html[data-skin="glass"] body.eco .subnav,
-html[data-skin="glass"] body.eco .dock,
-html[data-skin="glass"] body.eco .modal {
-  -webkit-backdrop-filter: blur(14px) saturate(150%) !important; backdrop-filter: blur(14px) saturate(150%) !important;
-}
+/* eco: no backdrop blur at all (the eco fills below are opaque enough) */
 html[data-skin="glass"] body.eco .panel { background: var(--g-sheen), rgba(16, 20, 50, .74); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .26), 0 18px 40px -24px rgba(0, 0, 0, .8); }
 html[data-skin="glass"] body.eco .subnav, html[data-skin="glass"] body.eco .dock { background: var(--g-sheen), rgba(20, 24, 58, .74); }
 html[data-skin="glass"] body.eco .card { background: var(--g-sheen), rgba(18, 22, 54, .88); }

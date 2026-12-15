@@ -55,7 +55,7 @@ html[data-skin="sakura"] {
   --sk-chrome: rgba(34, 11, 40, .74);
   --sk-lacquer: linear-gradient(180deg, rgba(50, 17, 56, .9), rgba(22, 6, 26, .94));
   --sk-gold-line: linear-gradient(90deg, rgba(255, 200, 120, 0), rgba(255, 200, 120, .9) 50%, rgba(255, 200, 120, 0));
-  --sk-blur: blur(18px) saturate(125%);
+  --sk-blur: none;   /* the surfaces are 82-96 % opaque: blurring the animated painting behind them cost a lot for nothing */
   color-scheme: dark;
 }
 

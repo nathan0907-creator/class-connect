@@ -2511,3 +2511,6 @@ body:not(.can-pm) .dm-tabs { display: none; }
 .news-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; font-size: 20px; background: color-mix(in srgb, currentColor 10%, transparent); }
 .news b { display: block; line-height: 1.35; }
 .news p { margin: 2px 0 0; font-size: .92rem; line-height: 1.5; opacity: .82; }
+
+/* hidden panels: their animations stop (they kept running behind the visible one) */
+.panel:not(.active), .panel:not(.active) * { animation-play-state: paused !important; }

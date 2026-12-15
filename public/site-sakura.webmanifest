@@ -11,17 +11,17 @@
   "theme_color": "#1d0b2a",
   "icons": [
     {
-      "src": "img/icon-sakura-192.png",
+      "src": "img/icon-sakura-192-v2.png",
       "sizes": "192x192",
       "type": "image/png"
     },
     {
-      "src": "img/icon-sakura-512.png",
+      "src": "img/icon-sakura-512-v2.png",
       "sizes": "512x512",
       "type": "image/png"
     },
     {
-      "src": "img/icon-sakura-maskable-512.png",
+      "src": "img/icon-sakura-maskable-512-v2.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

@@ -63,19 +63,29 @@ let bumpX = null;   // current centre of the bump, in px from the dock's left ed
 let anim = 0;
 const SVG = 'http://www.w3.org/2000/svg';
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.body.classList.contains('calm');
-function outline(w, h, cx) {
-  const r = Math.min(h / 2, 30);   // corner radius, like the dock
+/**
+ * The dock's outline with a bump above the active space. The bump stays centred on its icon and never wider than
+ * the room left before the dock's edge (first and last spaces), and the corners follow the dock's own shape (rounded
+ * at the top only on phones).
+ */
+function outline(w, h, cx, hubW, radii) {
   const top = 18;                  // room above the dock for the bump
-  const bw = Math.min(110, w / 3); // bump width
   const bh = 17;                   // bump height
-  const y = top + 0.75;
-  const b = top + h - 0.75;
-  const x0 = Math.max(r + 2, cx - bw / 2);
-  const x1 = Math.min(w - r - 2, cx + bw / 2);
-  const mid = (x0 + x1) / 2;
-  return `M ${r} ${y} L ${x0} ${y} C ${x0 + bw * 0.22} ${y}, ${mid - bw * 0.26} ${y - bh}, ${mid} ${y - bh}`
-    + ` C ${mid + bw * 0.26} ${y - bh}, ${x1 - bw * 0.22} ${y}, ${x1} ${y} L ${w - r} ${y}`
-    + ` A ${r} ${r} 0 0 1 ${w - r} ${b} L ${r} ${b} A ${r} ${r} 0 0 1 ${r} ${y} Z`;
+  const L = 0.75;                  // half the stroke: stays inside the svg
+  const R = w - L;
+  const y = top + L;
+  const b = top + h - L;
+  const bw = Math.max(40, Math.min(110, hubW + 18, 2 * (cx - 4), 2 * (w - cx - 4)));
+  const x0 = cx - bw / 2;
+  const x1 = cx + bw / 2;
+  const rt = Math.min(radii.top, h / 2);
+  const rl = Math.max(0, Math.min(rt, x0 - L));          // the top corners give way to a bump near the edge
+  const rr = Math.max(0, Math.min(rt, R - x1));
+  const rb = Math.min(radii.bottom, h / 2);
+  return `M ${L + rl} ${y} L ${x0} ${y} C ${x0 + bw * 0.22} ${y}, ${cx - bw * 0.26} ${y - bh}, ${cx} ${y - bh}`
+    + ` C ${cx + bw * 0.26} ${y - bh}, ${x1 - bw * 0.22} ${y}, ${x1} ${y} L ${R - rr} ${y}`
+    + ` A ${rr} ${rr} 0 0 1 ${R} ${y + rr} L ${R} ${b - rb} A ${rb} ${rb} 0 0 1 ${R - rb} ${b}`
+    + ` L ${L + rb} ${b} A ${rb} ${rb} 0 0 1 ${L} ${b - rb} L ${L} ${y + rl} A ${rl} ${rl} 0 0 1 ${L + rl} ${y} Z`;
 }
 function buildLine(dock) {
   const svg = document.createElementNS(SVG, 'svg');
@@ -97,6 +107,8 @@ function buildLine(dock) {
   dock.prepend(svg);
   new ResizeObserver(() => moveLine(true)).observe(dock);
 }
+let hubWidth = 90;
+let radii = { top: 26, bottom: 26 };   // the dock's corners, read once per move (not at every frame)
 function draw(dock, cx) {
   const w = dock.clientWidth;
   const h = dock.clientHeight;
@@ -104,7 +116,7 @@ function draw(dock, cx) {
   svg.setAttribute('viewBox', `0 0 ${w} ${h + 18}`);
   svg.setAttribute('width', w);
   svg.setAttribute('height', h + 18);
-  const d = outline(w, h, cx);
+  const d = outline(w, h, cx, hubWidth, radii);
   line.setAttribute('d', d);
   glow.setAttribute('d', d);
   // brightest around the bump, fading along the edges
@@ -123,6 +135,9 @@ function moveLine(instant = false) {
   if (!dock || !active || !dock.clientWidth) return;
   if (!line) buildLine(dock);
   const target = active.offsetLeft + active.offsetWidth / 2;
+  hubWidth = active.offsetWidth;
+  const cs = getComputedStyle(dock);
+  radii = { top: parseFloat(cs.borderTopLeftRadius) || 0, bottom: parseFloat(cs.borderBottomLeftRadius) || 0 };
   cancelAnimationFrame(anim);
   if (bumpX == null || instant || reduceMotion()) { bumpX = target; draw(dock, bumpX); return; }
   const from = bumpX;

@@ -47,7 +47,7 @@ export function applySkin(key = currentSkin()) {
   loadFonts(key);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', SKINS[key].color);
   // Tab icon, home-screen icon (iPhone) and install manifest (Android, computers) in the colours of the style.
-  const icons = { favicon: `img/favicon-${key}.png`, apple: key === 'sakura' ? 'img/apple-touch-icon-sakura.png' : 'img/apple-touch-icon.png', manifest: key === 'sakura' ? 'site-sakura.webmanifest' : 'site.webmanifest' };
+  const icons = { favicon: `img/favicon-${key}.png`, apple: key === 'sakura' ? 'img/apple-touch-icon-sakura-v2.png' : 'img/apple-touch-icon-v2.png', manifest: key === 'sakura' ? 'site-sakura.webmanifest' : 'site.webmanifest' };
   $$('link[data-skin-icon]').forEach((l) => { const href = icons[l.dataset.skinIcon]; if (href && l.getAttribute('href') !== href) l.setAttribute('href', href); });
   $$('[data-txt]').forEach((el) => { const t = TXT[el.dataset.txt]?.[key]; if (t) el.textContent = t; });
   state.space?.setSkin?.(key);

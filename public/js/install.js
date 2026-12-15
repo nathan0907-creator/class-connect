@@ -42,7 +42,7 @@ function showBanner() {
   const ios = !deferred && isIOS();
   if (!deferred && !ios) return;
   banner = h('aside.install-banner', { role: 'dialog', 'aria-label': 'Installer l\'application' },
-    h('div.install-icon', h('img', { src: 'img/icon-192.png', alt: '', width: 44, height: 44 })),
+    h('div.install-icon', h('img', { src: 'img/icon-192-v2.png', alt: '', width: 44, height: 44 })),
     h('div.install-text',
       h('b', 'Installe Class Connect'),
       ios

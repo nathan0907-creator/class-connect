@@ -148,8 +148,8 @@ self.addEventListener('push', (event) => {
       body: (await preview(data)) || data.body || 'Nouveau message',
       tag: data.tag || 'cc',
       renotify: true,
-      icon: 'img/icon-192.png',
-      badge: 'img/icon-192.png',
+      icon: 'img/icon-192-v2.png',
+      badge: 'img/icon-192-v2.png',
       data: { url: data.url || './' },
     });
     // A dot on the installed app's icon until it is opened (the page sets the exact number).
