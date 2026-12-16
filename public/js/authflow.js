@@ -329,6 +329,28 @@ export function initAuthFlow({ onSuccess }) {
   }
 
   // Step 2b — new account
+  // Typing a password twice on a phone goes wrong easily (keyboard corrections, a space added, a password manager
+  // filling only one field): an eye to see what was typed, and a live « identical / different » under the confirmation.
+  for (const input of [regPass.elements.password, regPass.elements.confirm]) {
+    const eye = h('button.pw-eye', { type: 'button', 'aria-label': 'Afficher le mot de passe', 'aria-pressed': 'false', onclick: () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      eye.setAttribute('aria-pressed', String(show));
+      eye.textContent = show ? '🙈' : '👁';
+    } }, '👁');
+    input.after(eye);
+    input.parentElement.classList.add('has-eye');
+  }
+  const same = h('small.pw-same', { 'aria-live': 'polite' });
+  regPass.elements.confirm.parentElement.after(same);
+  const checkSame = () => {
+    const a = regPass.elements.password.value;
+    const b = regPass.elements.confirm.value;
+    same.textContent = !b ? '' : a === b ? '✓ Identiques' : a.startsWith(b) ? '…' : '✗ Différents';
+    same.className = `pw-same${!b ? '' : a === b ? ' ok' : a.startsWith(b) ? '' : ' ko'}`;
+  };
+  regPass.elements.password.addEventListener('input', checkSame);
+  regPass.elements.confirm.addEventListener('input', checkSame);
   const bday = birthdayPicker();
   $('[data-bday-field]', regPass).append(bday.el);
   regPass.addEventListener('submit', async (e) => {
@@ -341,7 +363,11 @@ export function initAuthFlow({ onSuccess }) {
     if (!USERNAME_RE.test(username)) return error('Pseudo : 3 à 24 caractères (lettres, chiffres, _ . -)');
     // 🤖 The pseudo is permanent and shown to the whole class as @pseudo: no insult, even a mild one.
     if (badWord(username)) return error('🤖 Ce pseudo contient un mot vulgaire ou blessant. Il sera visible par toute la classe et ne pourra plus être changé : choisis-en un autre 🙂');
-    if (f.password.value !== f.confirm.value) return error('Les mots de passe ne correspondent pas');
+    if (f.password.value !== f.confirm.value) {
+      return error(f.password.value.trim() === f.confirm.value.trim()
+        ? 'Les mots de passe diffèrent seulement par un espace au début ou à la fin (souvent ajouté par le clavier du téléphone). Retire-le.'
+        : 'Les mots de passe ne correspondent pas. Touche 👁 pour voir ce que tu as tapé.');
+    }
     const email = ctx.email || f.email.value.trim();
     const weak = passwordProblem(f.password.value, [username, email]);
     if (weak) return error(weak);
