@@ -56,18 +56,22 @@ function hsl(h, s, l) {
 function palette(f, e) {
   const F = FAMILIES[f];
   const E = ELEMENTS[e];
-  const h = E.h + Math.max(-38, Math.min(38, ((((F.h - E.h + 540) % 360) - 180) * 0.5)));
+  // The animal keeps its own colours (a red fox, a grey koala); the element only tints them a little and brings its
+  // accessories (leaf, flame, flower…). Muted tones and a softer outline: less sticker, more storybook.
+  const h = F.h + Math.max(-14, Math.min(14, ((((E.h - F.h + 540) % 360) - 180) * 0.12)));
   const frost = e === 3;
-  const s = frost ? Math.min(34, F.s * 0.5 + 10) : E.s * 0.45 + F.s * 0.55;
-  const l = frost ? 86 : Math.min(84, Math.max(64, F.l * 0.5 + E.l * 0.5));
+  const s = frost ? Math.min(22, F.s * 0.3 + 6) : Math.min(70, F.s * 0.72);
+  const l = frost ? 84 : Math.min(80, Math.max(52, F.l));
   return {
-    body: hsl(h, s, l), deep: hsl(h, s * 0.95, l - 15), belly: hsl(h, s * 0.55, Math.min(95, l + 17)),
-    dark: hsl(h, Math.min(55, s * 0.7), Math.max(20, l - 45)), inner: '#ffc2d4',
+    body: hsl(h, s, l), deep: hsl(h, s * 0.9, l - 13), belly: hsl(h - 4, s * 0.35, Math.min(93, l + 18)),
+    dark: hsl(h, Math.min(45, s * 0.75), Math.max(22, l - 34)), inner: '#e9a9b8', shade: hsl(h + 8, Math.min(50, s * 0.8), Math.max(18, l - 40)),
     accent: E.accent, accent2: E.accent2, blush: ['#ff8fb1', '#ff8fb1', '#ff9a5a', '#8fd0ff', '#ff7fae'][e],
   };
 }
 const GHOST_PAL = { body: '#ebe7ff', deep: '#d4ccf7', belly: '#ffffff', dark: '#9a90c8', inner: '#f3e8ff', accent: '#d8d0ff', accent2: '#c8bff2', blush: '#ffc6da' };
-const EYE = '#2a1b2e';
+const EYE = '#1c1418';
+// iris: amber for the hunters (cat, fox, owl, dragon), warm brown for the others
+const IRIS = (f) => ([0, 10, 12, 19].includes(f) ? '#b9852f' : f === 16 ? '#3a2a33' : '#6a4529');
 const GOLD = '#ffd36b';
 const GOLD_DARK = '#b8862b';
 const ORANGE = '#ffad4d';
@@ -549,8 +553,9 @@ function face(c, o) {
     const k = mood === 'weak' ? 0.85 : 1;
     out.eyes = sym((s) => {
       const x = 50 + s * dx;
-      return [ell(x, y, rx * k, ry * k, EYE, NS), ell(x, y + ry * 0.45 * k, rx * 0.6 * k, ry * 0.32 * k, c.P.accent, { stroke: 'none', opacity: 0.5 }),
-        circ(x - rx * 0.32, y - ry * 0.36, rx * 0.4 * k, '#fff', NS), circ(x + rx * 0.38, y + ry * 0.24, rx * 0.19, '#fff', NS)];
+      return [ell(x, y, rx * k, ry * k, EYE, NS), ell(x, y + ry * 0.08 * k, rx * 0.78 * k, ry * 0.8 * k, IRIS(c.f), NS),
+        ell(x, y + ry * 0.12 * k, rx * 0.42 * k, ry * 0.5 * k, EYE, NS),
+        circ(x - rx * 0.3, y - ry * 0.34, rx * 0.26 * k, '#fff', { stroke: 'none', opacity: 0.92 }), circ(x + rx * 0.3, y + ry * 0.3, rx * 0.11, '#fff', { stroke: 'none', opacity: 0.6 })];
     });
     if (o.lids) out.eyes.push(sym((s) => pth(D`M${50 + s * dx - rx * 1.2} ${y + ry * 0.05}Q${50 + s * dx} ${y - ry * 1.7} ${50 + s * dx + rx * 1.2} ${y + ry * 0.05}Z`, c.P.body, { 'stroke-width': 1.1 })));
     if (mood === 'sad') {
@@ -645,14 +650,21 @@ function build(sp, stage, mood, sil) {
   const belly = bk ? ell(50, c.by + c.bry * bk[2], c.brx * bk[0], c.bry * bk[1], P.belly, NS) : null;
   const feet = o.feet ?? sym((s2) => ell(...bt(c, s2 * 0.5, 0.82), c.brx * 0.3, c.bry * 0.2, o.feetFill || P.body));
   const arms = o.arms ?? sym((s2) => ell(...bt(c, s2 * 0.8, -0.08), hr * 0.14, hr * 0.22, o.armsFill || P.body, {}, s2 * 25));
-  const cheeks = sym((s2) => ell(50 + s2 * c.cheekDX, c.cheekY, hr * 0.16, hr * 0.1, P.blush, { stroke: 'none', opacity: 0.6 }));
+  const cheeks = sym((s2) => ell(50 + s2 * c.cheekDX, c.cheekY, hr * 0.16, hr * 0.1, P.blush, { stroke: 'none', opacity: 0.28 }));
   const whiskers = o.whiskers ? sym((s2) => line(D`M${50 + s2 * c.hrx * 0.66} ${o.eyeY + hr * 0.3}L${50 + s2 * c.hrx * 1.12} ${o.eyeY + hr * 0.2}M${50 + s2 * c.hrx * 0.66} ${o.eyeY + hr * 0.4}L${50 + s2 * c.hrx * 1.1} ${o.eyeY + hr * 0.48}`, 0.75, { opacity: 0.6 })) : null;
   const inner = grp({ class: 'cr-body' },
     o.back, o.tail.length ? grp({ class: 'cr-tail' }, o.tail) : null, body, belly, o.marks, feet, o.held, arms, o.neck,
-    o.ears, o.head ?? ell(50, c.hy, c.hrx, c.hry, P.body), o.face, o.earsF,
+    // soft volume: shade under the body and the head, light on top (no gradient: plain shapes, see the header)
+    P.shade ? ell(50 + c.brx * 0.12, c.by + c.bry * 0.38, c.brx * 0.82, c.bry * 0.5, P.shade, { stroke: 'none', opacity: 0.16 }) : null,
+    o.ears, o.head ?? ell(50, c.hy, c.hrx, c.hry, P.body),
+    P.shade ? [ell(50 + c.hrx * 0.08, c.hy + c.hry * 0.42, c.hrx * 0.78, c.hry * 0.46, P.shade, { stroke: 'none', opacity: 0.13 }),
+      ell(50 - c.hrx * 0.3, c.hy - c.hry * 0.48, c.hrx * 0.42, c.hry * 0.24, '#fff', { stroke: 'none', opacity: 0.2 }, -18),
+      // a few strands of fur on the crown
+      grp({ stroke: P.deep, 'stroke-width': 0.6, opacity: 0.55, fill: 'none' }, [-0.25, 0, 0.22].map((k) => pth(D`M${50 + k * c.hrx} ${c.top + 1.2}q${k * 2} -1.6 ${k * 3 + 0.6} -2.4`, 'none')))] : null,
+    o.face, o.earsF,
     grp({ class: 'cr-eyes' }, fc.eyes), cheeks, whiskers, o.nose, o.beak, fc.mouth, fc.extra, o.top);
   const shadow = ell(50, GROUND + 0.5, c.brx * 1.2, 2.6, '#000', { stroke: 'none', opacity: mood === 'ghost' ? 0.1 : 0.22 });
-  const scaled = grp({ transform: `matrix(${s} 0 0 ${s} ${r1(50 - 50 * s)} ${r1(GROUND - GROUND * s + (mood === 'ghost' ? -4 : 0))})`, stroke: P.dark, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, shadow, inner);
+  const scaled = grp({ transform: `matrix(${s} 0 0 ${s} ${r1(50 - 50 * s)} ${r1(GROUND - GROUND * s + (mood === 'ghost' ? -4 : 0))})`, stroke: P.dark, 'stroke-width': 1.05, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, shadow, inner);
   if (sil) return [scaled];
   const aura = c.final ? grp(NS, circ(50, 56, 44, c.tier === 3 ? GOLD : P.accent, { opacity: 0.1 }), circ(50, 58, 34, P.accent, { opacity: 0.13 })) : null;
   return [aura, mood === 'ghost' ? grp({ opacity: 0.82 }, scaled) : scaled, mood === 'ghost' ? null : grp({ class: 'cr-fx' }, fx), moodFx(mood, P)];
