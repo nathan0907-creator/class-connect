@@ -13,6 +13,7 @@ import { freshDevice } from './security.js';
 import { passwordProblem, MIN_PASSWORD } from './password.js';
 import { state } from './state.js';
 import { $, $$, h, toast } from './ui.js';
+import { initPeek } from './peek.js';
 import { savedPasskey, passkeySupported, unlockPasskey, passkeyError } from './passkey.js';
 import { birthdayPicker, rememberBirthday } from './profiles.js';
 import { badWord } from './modbot.js';
@@ -331,7 +332,8 @@ export function initAuthFlow({ onSuccess }) {
   // Step 2b — new account
   // Typing a password twice on a phone goes wrong easily (keyboard corrections, a space added, a password manager
   // filling only one field): an eye to see what was typed, and a live « identical / different » under the confirmation.
-  for (const input of [regPass.elements.password, regPass.elements.confirm]) {
+  for (const input of [regPass.elements.password, regPass.elements.confirm, forms['login-pass'].elements.password]) {
+    input.dataset.pw = '';
     const eye = h('button.pw-eye', { type: 'button', 'aria-label': 'Afficher le mot de passe', 'aria-pressed': 'false', onclick: () => {
       const show = input.type === 'password';
       input.type = show ? 'text' : 'password';
@@ -341,6 +343,7 @@ export function initAuthFlow({ onSuccess }) {
     input.after(eye);
     input.parentElement.classList.add('has-eye');
   }
+  initPeek(card);
   const same = h('small.pw-same', { 'aria-live': 'polite' });
   regPass.elements.confirm.parentElement.after(same);
   const checkSame = () => {

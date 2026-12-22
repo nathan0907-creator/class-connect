@@ -377,3 +377,27 @@ html[data-skin="sakura"] .pet-show-name { font-weight: 700; }
   .pet-show { background: var(--ink-solid, #120d30); }
   html[data-skin="glass"] .pet-show-card, html[data-skin="sakura"] .pet-show-card { background: var(--ink-solid, #17123a); }
 }
+
+/* little life: the head tilts now and then, an ear twitches, a paw taps */
+.creature .cr-head, .creature .cr-ears, .creature .cr-paw-r { transform-box: fill-box; }
+.creature .cr-head { transform-origin: 50% 90%; animation: cr-look 11s ease-in-out infinite; }
+.creature .cr-ears { transform-origin: 50% 100%; animation: cr-twitch 7s ease-in-out infinite; }
+.creature .cr-paw-r { transform-origin: 50% 0; }
+.creature.cr-happy .cr-paw-r, .creature.cr-love .cr-paw-r { animation: cr-tap .7s ease-in-out infinite; }
+.creature.cr-happy .cr-head, .creature.cr-love .cr-head { animation-duration: 2.4s; }
+.creature.cr-sleepy .cr-head { animation: cr-doze 4s ease-in-out infinite; }
+.creature.cr-ghost .cr-head, .creature.cr-sil .cr-head, .creature.cr-sil .cr-ears { animation: none; }
+@keyframes cr-look { 0%, 40%, 100% { transform: rotate(0); } 46%, 58% { transform: rotate(-6deg); } 66%, 76% { transform: rotate(5deg); } 82% { transform: rotate(0); } }
+@keyframes cr-twitch { 0%, 86%, 100% { transform: scaleY(1); } 89% { transform: scaleY(.86); } 92% { transform: scaleY(1.05); } 95% { transform: scaleY(.92); } }
+@keyframes cr-tap { 50% { transform: translateY(-4px) rotate(-7deg); } }
+@keyframes cr-doze { 50% { transform: translateY(2.2px) rotate(3deg); } }
+body.eco .creature .cr-head, body.eco .creature .cr-ears { animation: none; }
+@media (prefers-reduced-motion: reduce) { .creature .cr-head, .creature .cr-ears, .creature .cr-paw-r { animation: none !important; } }
+
+/* secrets */
+.pet-secret { position: absolute; left: 50%; top: 12%; pointer-events: none; font-size: 22px; font-weight: 700; white-space: nowrap; animation: cr-secret 1.7s ease-out forwards; }
+@keyframes cr-secret { from { opacity: 0; transform: translate(calc(-50% + var(--x, 0px)), 16px) scale(.5); } 25% { opacity: 1; } to { opacity: 0; transform: translate(calc(-50% + var(--x, 0px)), -46px) scale(1.15); } }
+.egg-flip > svg { animation: cr-flip 1s cubic-bezier(.3, .8, .4, 1); }
+@keyframes cr-flip { 30% { transform: translateY(-34px) rotate(150deg); } 65% { transform: translateY(-20px) rotate(330deg); } 80% { transform: translateY(0) rotate(360deg) scale(1.08, .9); } 100% { transform: rotate(360deg); } }
+.egg-purr > svg { animation: cr-purr .18s ease-in-out 6; }
+@media (prefers-reduced-motion: reduce) { .egg-flip > svg, .egg-purr > svg, .pet-secret { animation: none; } }

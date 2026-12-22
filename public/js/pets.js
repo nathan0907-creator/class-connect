@@ -621,6 +621,35 @@ function strokeGesture(el) {
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
   el.addEventListener('pointerleave', end);
+  easterEggs(el);
+}
+
+/** 🤫 Secrets: 6 quick taps → a somersault; a long press → a purr; after 22 h, a tap wakes a sleepy « zzz ». Purely visual. */
+function easterEggs(el) {
+  let taps = [];
+  let hold = 0;
+  const pop = (text, x = 0) => {
+    const b = h('span.pet-secret', { 'aria-hidden': 'true', style: { '--x': `${x}px` } }, text);
+    el.append(b);
+    setTimeout(() => b.remove(), 1800);
+  };
+  const play = (cls) => {
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    setTimeout(() => el.classList.remove(cls), 1200);
+  };
+  el.addEventListener('click', () => {
+    const t = Date.now();
+    taps = [...taps.filter((x) => t - x < 2200), t];
+    if (taps.length >= 6) {
+      taps = [];
+      play('egg-flip');
+      ['✨', '🎉', '✨'].forEach((e, k) => setTimeout(() => pop(e, (k - 1) * 46), k * 110));
+    } else if (new Date().getHours() >= 22 || new Date().getHours() < 6) pop('💤');
+  });
+  el.addEventListener('pointerdown', () => { hold = setTimeout(() => { play('egg-purr'); pop('rrrr… 💕'); }, 1400); });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(type, () => clearTimeout(hold));
 }
 
 const READY_TEXT = {

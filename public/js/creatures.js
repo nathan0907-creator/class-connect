@@ -190,10 +190,10 @@ function leafPair(x, y, len, P, spread = 42) {
 
 // ------------------------------------------------------------ proportions par stade (la tête rapetisse en grandissant)
 const GEO = [
-  { s: 0.8, hy: 50, hr: 21, bx: 14, bry: 12.5 },
-  { s: 0.89, hy: 46.5, hr: 19.5, bx: 16, bry: 14.5 },
-  { s: 0.97, hy: 43.5, hr: 18.5, bx: 17.5, bry: 16.5 },
-  { s: 1.03, hy: 42, hr: 18.5, bx: 18.5, bry: 17.5 },
+  { s: 0.82, hy: 47, hr: 18.5, bx: 14.5, bry: 16 },
+  { s: 0.9, hy: 42.5, hr: 17.2, bx: 16, bry: 19 },
+  { s: 0.97, hy: 38.5, hr: 16.4, bx: 17.5, bry: 21.5 },
+  { s: 1.02, hy: 36, hr: 16.4, bx: 18.8, bry: 23 },
 ];
 const GROUND = 91;
 
@@ -606,7 +606,7 @@ function chibi(c, fam) {
   const { hr, P } = c;
   o.eyeY = c.hy + c.hry * (fam.eye?.[0] ?? 0.12);
   o.eyeDX = c.hrx * (fam.eye?.[1] ?? 0.4);
-  o.eyeR = hr * 0.155 * (fam.eye?.[2] ?? 1);
+  o.eyeR = hr * 0.145 * (fam.eye?.[2] ?? 1);
   c.eyeY = o.eyeY;
   c.eyeDX = o.eyeDX;
   o.mouthY = o.eyeY + hr * 0.3;
@@ -645,24 +645,42 @@ function build(sp, stage, mood, sil) {
   const fc = face(c, o);
   const s = g.s;
   const { hr } = c;
-  const body = o.body ?? ell(50, c.by, c.brx, c.bry, P.body);
+  // a real animal silhouette: narrow shoulders, wide haunches (not two stacked balls)
+  const { brx: bw, bry: bh, by } = c;
+  const body = o.body ?? pth(D`M50 ${by - bh}C${50 + bw * 0.62} ${by - bh} ${50 + bw * 0.7} ${by - bh * 0.45} ${50 + bw * 0.86} ${by + bh * 0.05}C${50 + bw * 1.14} ${by + bh * 0.55} ${50 + bw * 0.98} ${by + bh} ${50 + bw * 0.5} ${by + bh}H${50 - bw * 0.5}C${50 - bw * 0.98} ${by + bh} ${50 - bw * 1.14} ${by + bh * 0.55} ${50 - bw * 0.86} ${by + bh * 0.05}C${50 - bw * 0.7} ${by - bh * 0.45} ${50 - bw * 0.62} ${by - bh} 50 ${by - bh}Z`, P.body);
   const bk = o.bellyK === undefined ? [0.6, 0.62, 0.2] : o.bellyK;
   const belly = bk ? ell(50, c.by + c.bry * bk[2], c.brx * bk[0], c.bry * bk[1], P.belly, NS) : null;
-  const feet = o.feet ?? sym((s2) => ell(...bt(c, s2 * 0.5, 0.82), c.brx * 0.3, c.bry * 0.2, o.feetFill || P.body));
-  const arms = o.arms ?? sym((s2) => ell(...bt(c, s2 * 0.8, -0.08), hr * 0.14, hr * 0.22, o.armsFill || P.body, {}, s2 * 25));
+  // sitting pose: folded back legs on the sides, two straight front legs ending in paws with toes
+  const paw = o.feetFill || P.body;
+  const feet = o.feet ?? sym((s2) => [
+    ell(50 + s2 * bw * 0.72, by + bh * 0.5, bw * 0.34, bh * 0.36, P.body, {}, s2 * -14),
+    ell(50 + s2 * bw * 0.86, GROUND - 2, bw * 0.24, 2.6, paw),
+  ]);
+  const lx = bw * 0.33;
+  const lw = bw * 0.16;
+  const arms = o.arms ?? sym((s2) => grp({ class: s2 < 0 ? 'cr-paw-l' : 'cr-paw-r' },
+    pth(D`M${50 + s2 * lx - lw * 0.7} ${by + bh * 0.22}C${50 + s2 * lx - lw} ${by + bh * 0.6} ${50 + s2 * lx - lw} ${GROUND - 4} ${50 + s2 * lx - lw * 1.1} ${GROUND - 2}Q${50 + s2 * lx} ${GROUND + 2} ${50 + s2 * lx + lw * 1.1} ${GROUND - 2}C${50 + s2 * lx + lw} ${GROUND - 4} ${50 + s2 * lx + lw} ${by + bh * 0.6} ${50 + s2 * lx + lw * 0.7} ${by + bh * 0.22}`, o.armsFill || P.body),
+    [-0.35, 0.35].map((k) => line(D`M${50 + s2 * lx + lw * k} ${GROUND - 2.6}v2.4`, 0.55, { stroke: P.dark }))));
+  // chest fur
+  const ruff = P.shade && !o.body ? grp({ fill: P.belly, stroke: 'none', opacity: 0.9 },
+    pth(D`M${50 - bw * 0.42} ${by - bh * 0.66}Q${50 - bw * 0.2} ${by - bh * 0.3} ${50 - bw * 0.13} ${by - bh * 0.42}Q50 ${by - bh * 0.02} ${50 + bw * 0.13} ${by - bh * 0.42}Q${50 + bw * 0.2} ${by - bh * 0.3} ${50 + bw * 0.42} ${by - bh * 0.66}Z`, P.belly)) : null;
+  // head with cheek fluff, muzzle for the furry ones
+  const { hrx: rx, hry: ry, hy } = c;
+  const headShape = pth(D`M50 ${hy - ry}C${50 + rx * 0.62} ${hy - ry} ${50 + rx * 0.98} ${hy - ry * 0.55} ${50 + rx * 0.97} ${hy + ry * 0.05}L${50 + rx * 1.12} ${hy + ry * 0.42}L${50 + rx * 0.82} ${hy + ry * 0.5}C${50 + rx * 0.62} ${hy + ry * 0.9} ${50 + rx * 0.3} ${hy + ry} 50 ${hy + ry}C${50 - rx * 0.3} ${hy + ry} ${50 - rx * 0.62} ${hy + ry * 0.9} ${50 - rx * 0.82} ${hy + ry * 0.5}L${50 - rx * 1.12} ${hy + ry * 0.42}L${50 - rx * 0.97} ${hy + ry * 0.05}C${50 - rx * 0.98} ${hy - ry * 0.55} ${50 - rx * 0.62} ${hy - ry} 50 ${hy - ry}Z`, P.body);
+  const muzzle = P.shade && fam.mouth === 'cat' && !o.head ? ell(50, o.mouthY - hr * 0.03, hr * 0.36, hr * 0.25, P.belly, NS) : null;
   const cheeks = sym((s2) => ell(50 + s2 * c.cheekDX, c.cheekY, hr * 0.16, hr * 0.1, P.blush, { stroke: 'none', opacity: 0.28 }));
   const whiskers = o.whiskers ? sym((s2) => line(D`M${50 + s2 * c.hrx * 0.66} ${o.eyeY + hr * 0.3}L${50 + s2 * c.hrx * 1.12} ${o.eyeY + hr * 0.2}M${50 + s2 * c.hrx * 0.66} ${o.eyeY + hr * 0.4}L${50 + s2 * c.hrx * 1.1} ${o.eyeY + hr * 0.48}`, 0.75, { opacity: 0.6 })) : null;
   const inner = grp({ class: 'cr-body' },
-    o.back, o.tail.length ? grp({ class: 'cr-tail' }, o.tail) : null, body, belly, o.marks, feet, o.held, arms, o.neck,
+    o.back, o.tail.length ? grp({ class: 'cr-tail' }, o.tail) : null, body, belly, o.marks, feet, arms, o.held, ruff, o.neck,
     // soft volume: shade under the body and the head, light on top (no gradient: plain shapes, see the header)
     P.shade ? ell(50 + c.brx * 0.12, c.by + c.bry * 0.38, c.brx * 0.82, c.bry * 0.5, P.shade, { stroke: 'none', opacity: 0.16 }) : null,
-    o.ears, o.head ?? ell(50, c.hy, c.hrx, c.hry, P.body),
+    grp({ class: 'cr-head' }, grp({ class: 'cr-ears' }, o.ears), o.head ?? headShape,
     P.shade ? [ell(50 + c.hrx * 0.08, c.hy + c.hry * 0.42, c.hrx * 0.78, c.hry * 0.46, P.shade, { stroke: 'none', opacity: 0.13 }),
       ell(50 - c.hrx * 0.3, c.hy - c.hry * 0.48, c.hrx * 0.42, c.hry * 0.24, '#fff', { stroke: 'none', opacity: 0.2 }, -18),
       // a few strands of fur on the crown
       grp({ stroke: P.deep, 'stroke-width': 0.6, opacity: 0.55, fill: 'none' }, [-0.25, 0, 0.22].map((k) => pth(D`M${50 + k * c.hrx} ${c.top + 1.2}q${k * 2} -1.6 ${k * 3 + 0.6} -2.4`, 'none')))] : null,
-    o.face, o.earsF,
-    grp({ class: 'cr-eyes' }, fc.eyes), cheeks, whiskers, o.nose, o.beak, fc.mouth, fc.extra, o.top);
+    muzzle, o.face, o.earsF,
+    grp({ class: 'cr-eyes' }, fc.eyes), cheeks, whiskers, o.nose, o.beak, fc.mouth, fc.extra, o.top));
   const shadow = ell(50, GROUND + 0.5, c.brx * 1.2, 2.6, '#000', { stroke: 'none', opacity: mood === 'ghost' ? 0.1 : 0.22 });
   const scaled = grp({ transform: `matrix(${s} 0 0 ${s} ${r1(50 - 50 * s)} ${r1(GROUND - GROUND * s + (mood === 'ghost' ? -4 : 0))})`, stroke: P.dark, 'stroke-width': 1.05, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, shadow, inner);
   if (sil) return [scaled];
