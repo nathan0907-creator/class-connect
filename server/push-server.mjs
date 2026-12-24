@@ -16,7 +16,7 @@ import { runCleanup } from './cleanup.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const KEY_FILE = process.env.CC_KEY_FILE || path.join(here, 'service-account.json');
-const SITE = 'https://nathan0907-creator.github.io/class-connect/';
+const SITE = './';   // relative to the address this device installed the site from (see notificationclick in sw.js)
 const CHANNELS = {
   messages: { label: 'Classe', canRead: (role) => role !== 'teacher' },
   mixed_messages: { label: 'Profs & élèves', canRead: () => true },

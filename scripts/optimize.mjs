@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { setAddresses } from './addresses.mjs';
 
 const pub = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public'));
 const js = path.join(pub, 'js');
@@ -15,6 +16,7 @@ const out = path.join(pub, 'js-build');
 const sizeOf = (dir) => fs.readdirSync(dir).reduce((n, f) => n + fs.statSync(path.join(dir, f)).size, 0);
 const before = { files: fs.readdirSync(js).length, bytes: sizeOf(js), css: fs.statSync(path.join(pub, 'css', 'style.css')).size };
 
+console.log(`Adresse : ${await setAddresses(pub)}`);
 const common = {
   bundle: true, format: 'esm', minify: true, target: 'es2022', legalComments: 'none', charset: 'utf8', logLevel: 'warning',
   external: ['firebase/*', 'katex', 'katex/*', 'qrcode-generator', 'https://*'],
@@ -23,6 +25,8 @@ fs.rmSync(out, { recursive: true, force: true });
 await build({ ...common, entryPoints: { app: path.join(js, 'main.js') }, outdir: out, splitting: true, chunkNames: 'chunk-[hash]' });
 await build({ ...common, entryPoints: { relais: path.join(js, 'relais.js') }, outdir: out });
 // The legal pages only load the cookie banner (js/consent.js): its own small bundle, same name.
+// The page that receives the session from the old address (js/transfert.js).
+await build({ ...common, entryPoints: { transfert: path.join(js, 'transfert.js') }, outdir: out });
 await build({ ...common, entryPoints: { consent: path.join(js, 'consent.js') }, outdir: out });
 
 // Swap the sources for the bundles in the files about to be published.

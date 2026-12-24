@@ -1,5 +1,5 @@
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, getDoc, getDocs, onSnapshot, query, where, collection, writeBatch, updateDoc, deleteDoc, serverTimestamp, deleteField, disableNetwork, enableNetwork } from 'firebase/firestore';
+import { waitForPendingWrites, doc, getDoc, getDocs, onSnapshot, query, where, collection, writeBatch, updateDoc, deleteDoc, serverTimestamp, deleteField, disableNetwork, enableNetwork } from 'firebase/firestore';
 import { configured, auth, db, userRef, classRef, sub, plain, friendly, startAnalytics, clearOfflineData } from './fb.js';
 import { state, emit, on, isDelegate, isDeputy, isTeacher, isPrincipal, canPublish, wipeLocalDrafts } from './state.js';
 import { unlockIdentity, storePrivateKey, loadPrivateKey, clearKeys, fingerprint } from './crypto.js';
@@ -48,6 +48,7 @@ import { $, $$, h, toast, toastError, enableTilt, busy, avatar } from './ui.js';
 import { safeColor } from './safe.js';
 import { maskName } from './modbot.js';
 import { mustPass } from './guard.js';
+import { moveOut, initMoveButton } from './move.js';
 
 // 🤖 Names typed by members (class name, pseudos) are shown everywhere: their vulgar words are starred once, here.
 // The typed names stay in raw_name / raw_username / name_raw, for report evidence and the rename field only.
@@ -559,6 +560,7 @@ async function boot() {
   initConsent({ onGranted: startAnalytics });
   applyQualityClass();
   initInstall();
+  initMoveButton();
   initGuide();
   initSkin();
   initDisplay();
@@ -638,4 +640,11 @@ async function boot() {
   });
 }
 
-boot();
+// At the old address of the site, the new app is offered first; whoever stays gets the usual app.
+moveOut({
+  show, box: $('#moved-box'), clearOfflineData,
+  flush: async () => { await auth.authStateReady(); await waitForPendingWrites(db); },
+  stopPush: async () => { await auth.authStateReady(); await stopPush(); },
+})
+  .catch((err) => { console.warn('Déménagement', err); return false; })
+  .then((moving) => { if (!moving) boot(); });

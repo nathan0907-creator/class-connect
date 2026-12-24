@@ -154,3 +154,11 @@
 @keyframes step-done { from { scale: .4; opacity: 0; } }
 @keyframes wait-breathe { 50% { scale: .9; } }
 @keyframes wait-ring { 0% { transform: scale(.72); opacity: 0; } 35% { opacity: .5; } 100% { transform: scale(1.22); opacity: 0; } }
+
+/* The site changed address (move.js) */
+#moved-box { display: grid; justify-items: center; gap: 14px; text-align: center; }
+#moved-box > * { margin: 0; }
+#moved-box .move-icon { font-size: 52px; line-height: 1; }
+#moved-box b { overflow-wrap: anywhere; }
+#moved-box .move-note { max-width: 34ch; }
+#moved-box .btn { max-width: 100%; white-space: normal; }

@@ -10,7 +10,7 @@ import { clockIn, inQuiet, weekLetter, digestText } from './clock.mjs';
 import { DATABASE_URL, syncMembers, tokenAllowed, sendAll, extraTokens, newRequests } from './members.mjs';
 import { runCleanup } from './cleanup.mjs';
 
-const SITE = 'https://nathan0907-creator.github.io/class-connect/';
+const SITE = './';   // relative to the address this device installed the site from (see notificationclick in sw.js)
 const CHANNELS = {
   messages: { label: 'Classe', canRead: (role) => role !== 'teacher' },
   mixed_messages: { label: 'Profs & élèves', canRead: () => true },

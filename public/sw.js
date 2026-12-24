@@ -48,6 +48,9 @@ self.addEventListener('fetch', (event) => {
       } catch {
         const hit = await caches.match(req) || await caches.match(req, { ignoreSearch: true });
         if (hit) return hit;
+        // Cloudflare serves « cgu.html » as « cgu »: kept under that name (see cache-bust.mjs).
+        const bare = /\.html$/.test(url.pathname) && await caches.match(url.origin + url.pathname.slice(0, -5));
+        if (bare) return bare;
         if (req.mode === 'navigate') return (await caches.match('./')) || (await caches.match('index.html', { ignoreSearch: true })) || Response.error();
         return Response.error();
       }

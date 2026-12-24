@@ -4,6 +4,7 @@ import { on } from './state.js';
 import { $$, h, icon, modal, toast, popupTurn } from './ui.js';
 
 const INSTALLED = 'cc-installed';
+const JUST_MOVED = 'cc-just-moved';   // everything has just come from the old address (transfert.js)
 let deferred = null;   // Chrome / Edge / Samsung "beforeinstallprompt" event
 let banner = null;
 
@@ -40,13 +41,14 @@ export function initInstall() {
   on('app-ready', offerInstall);
 }
 
+const justMoved = () => { try { return localStorage.getItem(JUST_MOVED) === '1'; } catch { return false; } };
 const inClass = () => document.body.dataset.view === 'app';
 let waiting = false;
 /** The banner comes last, once the other windows are closed. */
 async function offerInstall() {
-  if (waiting || banner || !inClass() || !(deferred || isIOS())) return;
+  if (waiting || banner || !inClass() || !(deferred || isIOS() || justMoved())) return;
   waiting = true;
-  await popupTurn(9);
+  await popupTurn(justMoved() ? 0.2 : 9);
   waiting = false;
   showBanner();
 }
@@ -54,16 +56,18 @@ async function offerInstall() {
 function showBanner() {
   if (banner || standalone() || !inClass()) return;
   const ios = !deferred && isIOS();
-  if (!deferred && !ios) return;
-  banner = h('aside.install-banner', { role: 'dialog', 'aria-label': 'Installer l\'application' },
+  const moved = justMoved();
+  if (!deferred && !ios && !moved) return;
+  banner = h(`aside.install-banner${moved ? '.first' : ''}`, { role: 'dialog', 'aria-label': 'Installer l\'application' },
     h('div.install-icon', h('img', { src: 'img/icon-192-v2.png', alt: '', width: 44, height: 44 })),
     h('div.install-text',
-      h('b', 'Installe Class Connect'),
+      h('b', moved ? 'Tout est arrivé ! Installe la nouvelle appli' : 'Installe Class Connect'),
+      moved ? h('span', ios ? 'L\'appli installée te demandera ton mot de passe une fois. Garde l\'ancienne icône jusque-là. Mot de passe oublié ? Ici, dans Safari, tu restes connecté.' : 'Ensuite, supprime l\'ancienne icône et réactive les notifications.') : null,
       ios
         ? h('span', 'Dans Safari, touche Partager (le carré avec une flèche ↑) puis « Sur l\'écran d\'accueil » : appli plein écran, hors ligne et notifications même fermée.')
-        : h('span', 'Ouvre la classe en un geste, même hors ligne, et reçois les messages même quand l\'appli est fermée.')),
+        : moved ? null : h('span', 'Ouvre la classe en un geste, même hors ligne, et reçois les messages même quand l\'appli est fermée.')),
     h('div.install-actions',
-      ios ? null : h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: install }, icon('plus'), h('span', 'Installer')),
+      ios ? null : h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: () => (deferred ? install() : (hideBanner(), installFromButton())) }, icon('plus'), h('span', 'Installer')),
       h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: hideBanner }, ios ? 'OK' : 'Plus tard')));
   document.body.append(banner);
   requestAnimationFrame(() => banner.classList.add('in'));
@@ -73,6 +77,7 @@ function hideBanner() {
   if (!banner) return;
   const b = banner;
   banner = null;
+  try { localStorage.removeItem(JUST_MOVED); } catch { /* ignore */ }
   b.classList.remove('in');
   setTimeout(() => b.remove(), 400);
 }

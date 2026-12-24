@@ -177,3 +177,30 @@ test('aucun sélecteur « $(…) » utilisé comme une liste (bug qui bloquait l
     assert.ok(!bad, `${rel(f)} : ${bad?.[0]} — utiliser $$(…) pour une liste`);
   }
 });
+
+test('changement d\'adresse : la nouvelle ne cite plus l\'ancienne, l\'ancienne garde ses pages', async () => {
+  const { setAddresses } = await import('../scripts/addresses.mjs');
+  const { OLD_SITE, NEW_SITE } = await import('../public/js/config.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-adr-'));
+  try {
+    const make = async (name, open, cloudflare) => {
+      const dir = path.join(tmp, name);
+      fs.cpSync(pub, dir, { recursive: true, filter: (f) => !/[\\/](media|img)$/.test(f) });
+      const cfg = path.join(dir, 'js', 'config.js');
+      fs.writeFileSync(cfg, read(cfg).replace(/MOVE_OPEN = \w+/, `MOVE_OPEN = ${open}`));
+      await setAddresses(dir, cloudflare);
+      return (f) => read(path.join(dir, f));
+    };
+    const pages = fs.readdirSync(pub).filter((f) => f.endsWith('.html'));
+    const [now, next, old] = await Promise.all([make('now', false, false), make('next', true, true), make('old', true, false)]);
+    for (const f of [...pages, 'sitemap.xml', 'robots.txt']) {
+      assert.equal(now(f), read(path.join(pub, f)), `${f} : rien ne change avant l'ouverture`);
+      assert.ok(!next(f).includes(OLD_SITE), `${f} : ancienne adresse encore citée`);
+    }
+    assert.match(next('404.html'), /<base href="\/">/);
+    // Nobody is sent away from the old address without choosing (move.js): search engines only learn the new one.
+    for (const f of pages) assert.ok(!old(f).includes(`location.replace('${NEW_SITE}`), f);
+    assert.ok(old('cgu.html').includes(`<link rel="canonical" href="${NEW_SITE}cgu">`));
+    assert.match(old('404.html'), /<base href="\/class-connect\/">/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

@@ -21,7 +21,7 @@ http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
   // Local tests with the Firebase emulators (http://localhost:5173/?emu): the page may also talk to them.
   if (file.endsWith('.html')) {
-    res.end(fs.readFileSync(file, 'utf8').replace("connect-src 'self'", "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"));
+    res.end(fs.readFileSync(file, 'utf8').replace("connect-src 'self'", "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*").replace("img-src 'self'", "img-src 'self' http://127.0.0.1:*"));
     return;
   }
   fs.createReadStream(file).pipe(res);

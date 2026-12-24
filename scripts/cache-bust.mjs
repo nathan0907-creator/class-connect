@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withCsp } from './csp.mjs';
+import { onCloudflare } from './addresses.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const version = (process.argv[2] || Date.now().toString(36)).replace(/[^a-z0-9]/gi, '');
+const version = (process.argv[2] || process.env.CF_PAGES_COMMIT_SHA?.slice(0, 8) || Date.now().toString(36)).replace(/[^a-z0-9]/gi, '');
 let changed = 0;
 
 function rewrite(file, transform) {
@@ -45,9 +46,11 @@ if (fs.existsSync(swFile)) {
     // stands in for the paintings): they would only slow the first visit.
     ...fs.readdirSync(path.join(root, 'img')).filter((n) => /\.\w+$/.test(n) && !/-512\.png$|^og-image|^bg-/.test(n)).map((n) => `img/${n}`),
   ];
+  // Cloudflare answers « cgu.html » with a redirect to « cgu »: a redirected page can't be shown offline.
+  const kept = onCloudflare() ? local.filter((f) => f !== 'index.html').map((f) => f.replace(/\.html$/, '')) : local;
   rewrite(swFile, (s) => s
     .replace("const VERSION = 'dev';", `const VERSION = '${version}';`)
-    .replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify([...local, ...cdn])};`)
+    .replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify([...kept, ...cdn])};`)
     .replace('const INTEGRITY = {};', `const INTEGRITY = ${JSON.stringify(integrity)};`));
 }
 

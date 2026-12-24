@@ -147,7 +147,7 @@ export function modal({ title, body, actions = [], wide = false, onClose, canClo
 const waiting = [];
 let pollTurn = null;
 const screenBusy = () => document.hidden || document.body.dataset.view === 'boot' || !!$('#view-boot.active')
-  || !!document.querySelector('.modal-backdrop, .style-pick, .pet-show, .bday-party');
+  || !!document.querySelector('.modal-backdrop, .style-pick, .pet-show, .bday-party, .install-banner.first');
 /** Resolves when it is this window's turn (lowest `order` first): open it at once. */
 export function popupTurn(order = 5) {
   return new Promise((resolve) => {

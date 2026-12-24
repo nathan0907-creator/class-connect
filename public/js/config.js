@@ -37,3 +37,9 @@ export const SUPPORT_URL = '';
 
 // Créateur de Class Connect : seul ce compte lit la boîte « Écrire au créateur » (identifiant public, pas un secret).
 export const OWNER_UID = 'yZ7di0tFmwgM8iov6IXwSaIv8Sq1';
+
+// Changement d'adresse : quand MOVE_OPEN vaut true, l'ancienne adresse envoie tout le monde vers la nouvelle, sans
+// redemander le mot de passe (voir move.js). Ne le passer à true qu'une fois la nouvelle adresse en ligne et vérifiée.
+export const OLD_SITE = 'https://nathan0907-creator.github.io/class-connect/';
+export const NEW_SITE = 'https://classconnect-app.pages.dev/';
+export const MOVE_OPEN = false;
