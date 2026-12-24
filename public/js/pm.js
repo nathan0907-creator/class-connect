@@ -60,6 +60,8 @@ const blockedState = (otherId) => {
 export const blockedWith = (otherId) => !!blockedState(otherId);
 export const classmateList = () => classmates();
 
+/** Admitted with the code, not validated by a delegate yet: answers are fine, first contact isn't (firestore.rules, settled). */
+export const NOT_YET = 'Un délégué doit d\'abord te valider avant que tu puisses écrire ou appeler en privé. Tu peux déjà répondre à qui t\'écrit.';
 /** Creates the conversation if needed (calls need it too). Throws when it is blocked. */
 export async function ensurePair(otherId) {
   const p = pairs.get(pairId(otherId));
@@ -67,6 +69,7 @@ export async function ensurePair(otherId) {
     if (p.blocked?.length) throw new Error('Cette conversation est bloquée');
     return p;
   }
+  if (state.me.probation) throw new Error(NOT_YET);
   await setDoc(pairRef(otherId), {
     members: [state.me.id, otherId].sort(), last_at: serverTimestamp(), last_by: state.me.id, updated_at: serverTimestamp(), blocked: [],
   });

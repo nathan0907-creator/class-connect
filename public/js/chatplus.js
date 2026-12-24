@@ -342,11 +342,12 @@ export function openSchedule() {
         const enc = await encryptJSON(key, { v: 1, t: 'text', text: text.value.trim() }, chat.messageAad(ch, epoch, state.me.id));
         // Same anti-spam document as a message sent right away (the rules refuse a muted member and enforce slow mode).
         const batch = writeBatch(db);
-        batch.set(doc(sub(state.cls.id, 'scheduled')), {
+        const ref = doc(sub(state.cls.id, 'scheduled'));
+        batch.set(ref, {
           user_id: state.me.id, channel: ch, epoch, iv: enc.iv, ciphertext: enc.ciphertext,
           send_at: Timestamp.fromMillis(at), created_at: serverTimestamp(),
         });
-        batch.set(sub(state.cls.id, 'rate', state.me.id), { last: serverTimestamp() });
+        batch.set(sub(state.cls.id, 'rate', state.me.id), { last: serverTimestamp(), id: `scheduled/${ref.id}` });
         await batch.commit().catch((err) => {
           if (err?.code === 'permission-denied') throw new Error('Impossible pour l\'instant (mode lent, ou tu es en sourdine) : réessaie plus tard');
           throw err;

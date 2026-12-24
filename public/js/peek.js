@@ -13,10 +13,10 @@ const el = (tag, attrs = {}, ...kids) => {
 
 // name, colour, body shape, eyes centre [x, y], eye gap, feet line
 const CAST = [
-  { id: 'cube', fill: '#8b6cff', x: 52, eyes: [0, -58], gap: 15, shape: () => el('rect', { x: -27, y: -84, width: 54, height: 84, rx: 14 }) },
-  { id: 'pic', fill: '#ff7a6b', x: 112, eyes: [0, -30], gap: 11, shape: () => el('path', { d: 'M-4.5 -60Q0 -68 4.5 -60L32 -9Q36 0 26 0H-26Q-36 0 -32 -9Z' }) },
-  { id: 'bulle', fill: '#4fc3ff', x: 176, eyes: [0, -44], gap: 14, shape: () => el('circle', { cx: 0, cy: -30, r: 31 }) },
-  { id: 'gelule', fill: '#ffc94a', x: 232, eyes: [0, -48], gap: 10, shape: () => el('rect', { x: -19, y: -70, width: 38, height: 70, rx: 19 }) },
+  { id: 'cube', fill: '#8b6cff', dark: '#6a4be0', x: 52, eyes: [0, -58], gap: 15, shape: () => el('rect', { x: -27, y: -84, width: 54, height: 84, rx: 14 }) },
+  { id: 'pic', fill: '#ff7a6b', dark: '#e0584a', x: 112, eyes: [0, -30], gap: 11, shape: () => el('path', { d: 'M-4.5 -60Q0 -68 4.5 -60L32 -9Q36 0 26 0H-26Q-36 0 -32 -9Z' }) },
+  { id: 'bulle', fill: '#4fc3ff', dark: '#2a9fdc', x: 176, eyes: [0, -44], gap: 14, shape: () => el('circle', { cx: 0, cy: -30, r: 31 }) },
+  { id: 'gelule', fill: '#ffc94a', dark: '#e0a526', x: 232, eyes: [0, -48], gap: 10, shape: () => el('rect', { x: -19, y: -70, width: 38, height: 70, rx: 19 }) },
 ];
 
 function character(c) {
@@ -24,7 +24,14 @@ function character(c) {
   const eye = (s) => el('g', { class: 'pk-eye', transform: `translate(${ex + (s * c.gap) / 2} ${ey})` },
     el('circle', { class: 'pk-white', r: 5.6, fill: '#fff' }), el('circle', { class: 'pk-pupil', r: 2.7, fill: '#1c1530' }),
     el('path', { class: 'pk-lid', d: 'M-5 0Q0 4.5 5 0', fill: 'none', stroke: '#1c1530', 'stroke-width': 2, 'stroke-linecap': 'round' }));
-  const hand = (s) => el('ellipse', { class: `pk-hand ${s < 0 ? 'l' : 'r'}`, cx: ex + s * (c.gap / 2 + 0.5), cy: ey, rx: 8.5, ry: 7, fill: c.fill, stroke: '#1c1530', 'stroke-width': 2 });
+  // an arm coming from the side, and a hand with three fingers laid over the eye
+  const hand = (s) => {
+    const x = ex + s * (c.gap / 2);
+    return el('g', { class: `pk-hand ${s < 0 ? 'l' : 'r'}` },
+      el('path', { d: `M${ex + s * (c.gap / 2 + 15)} ${ey + 30}Q${x + s * 14} ${ey + 8} ${x} ${ey + 3}`, fill: 'none', stroke: c.dark, 'stroke-width': 7, 'stroke-linecap': 'round' }),
+      ...[-4.6, 0, 4.6].map((k) => el('rect', { x: x + k - 2.4, y: ey - 9, width: 4.8, height: 11, rx: 2.4, fill: c.dark })),
+      el('ellipse', { cx: x, cy: ey + 1.5, rx: 7.6, ry: 5.8, fill: c.dark }));
+  };
   const body = c.shape();
   body.setAttribute('fill', c.fill);
   const glasses = el('g', { class: 'pk-glasses' },

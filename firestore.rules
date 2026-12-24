@@ -79,7 +79,7 @@ service cloud.firestore {
       // Readable by anyone: it may only hold the synthetic address of a pseudo account (reserved domain, derived from
       // the pseudo). A real e-mail is never stored here: those accounts log in with their e-mail.
       allow create: if signedIn()
-        && name.matches('^[a-z0-9_.-]{3,24}$')
+        && name.matches('^[a-z0-9_.-]{3,24}$') && !exists(userPath(uid()))   // one per account, written with it
         && request.resource.data.uid == uid()
         && (request.resource.data.keys().hasOnly(['uid'])
             || (request.resource.data.keys().hasOnly(['uid', 'email'])
@@ -139,7 +139,7 @@ service cloud.firestore {
     // One message per minute and per person.
     match /feedback_rate/{userId} {
       allow read: if false;
-      allow delete: if signedIn() && userId == uid();   // account deletion (RGPD)
+      allow delete: if signedIn() && userId == uid() && !existsAfter(userPath(uid()));   // account deletion only (RGPD)
       allow create, update: if signedIn() && userId == uid() && request.resource.data.keys().hasOnly(['last'])
         && request.resource.data.last == request.time
         && (resource == null || request.time > resource.data.last + duration.value(60, 's'));
@@ -219,10 +219,23 @@ service cloud.firestore {
     function cleared(a) { return a.get('muted_until', null) == null && a.get('acting_until', null) == null && a.get('probation', false) == false; }
     // The invitation behind a join request. Its code is in join_codes/{me} (same batch), or on the user document for an
     // app not updated yet (dropped right after, and at the approval).
-    function joinInvite(a) {
+    // It must be the code the class shows now: one kept aside by a former delegate opens nothing.
+    function joinOk(a) {
       let code = a.get('invite_code', null) is string ? a.invite_code
         : getAfter(/databases/$(database)/documents/join_codes/$(uid())).data.code;
-      return get(/databases/$(database)/documents/invites/$(code)).data;
+      let invite = get(/databases/$(database)/documents/invites/$(code)).data;
+      let codes = /databases/$(database)/documents/classes/$(a.class_id)/secrets/codes;
+      return invite.class_id == a.class_id && a.role == invite.get('role', 'student')
+        && (a.role == 'teacher'
+          ? ((exists(codes) && get(codes).data.teacher_code == code) || get(classPath(a.class_id)).data.get('teacher_code', null) == code)
+          : get(classPath(a.class_id)).data.invite_code == code);
+    }
+    // Automatic admission can be paused by the delegates (always for a week after an exclusion). Never for someone who was
+    // already in the class (they have counters there): they come back with a new key, a delegate compares it first.
+    function mayAutoAdmit(cid, userId) {
+      let after = get(classPath(cid)).data.get('auto_admit_after', null);
+      return (after == null || request.time > after)
+        && !exists(/databases/$(database)/documents/classes/$(cid)/stats/$(userId));
     }
     function selfUpdate(userId) {
       let b = resource.data;
@@ -245,7 +258,7 @@ service cloud.firestore {
         // join a class with an invite code → pending (as student or teacher, depending on the code)
         || (onlyChanged(['class_id', 'status', 'role', 'invite_code']) && b.class_id == null
             && a.status == 'pending' && a.class_id is string
-            && joinInvite(a).class_id == a.class_id && a.role == joinInvite(a).get('role', 'student'))
+            && joinOk(a))
         // create a class (same batch) → delegate
         || (onlyChanged(['class_id', 'status', 'role']) && b.class_id == null
             && a.status == 'active' && a.role == 'delegate' && a.class_id is string
@@ -264,13 +277,14 @@ service cloud.firestore {
         // (automatic admission of a student who joined with the code: "probation" = not validated yet, the app gives
         // them the keys of the new messages only)
         (onlyChanged(['status', 'invite_code', 'probation']) && b.status == 'pending' && a.status == 'active' && a.get('invite_code', null) == null
-            && (!('probation' in a) || (a.probation == true && b.role == 'student')))
+            && (!('probation' in a) || (a.probation == true && b.role == 'student' && mayAutoAdmit(b.class_id, userId))))
         // validation of an admitted student: the app hands over the keys of the older messages at the same time
         || (onlyChanged(['probation']) && b.status == 'active' && !('probation' in a))
         || (onlyChanged(['class_id', 'status', 'role', 'trusted', 'principal', 'muted_until', 'acting_until', 'probation']) && a.class_id == null && a.status == 'none'
             && a.role == 'student' && notTrusted(a) && notPrincipal(a) && cleared(a))
         // student roles: élève / suppléant / délégué
-        || (onlyChanged(['role']) && b.status == 'active' && b.role != 'teacher' && a.role in ['student', 'deputy', 'delegate'])
+        || (onlyChanged(['role']) && b.status == 'active' && b.role != 'teacher' && a.role in ['student', 'deputy', 'delegate']
+            && (a.role != 'deputy' || !(a.get('acting_until', null) is timestamp) || a.acting_until < request.time + duration.value(30, 'd')))
         // a member becomes a teacher (or a teacher goes back to student): no "trusted" / "prof principal" carried over
         || (onlyChanged(['role', 'trusted', 'principal']) && b.status == 'active' && notTrusted(a) && notPrincipal(a)
             && ((b.role != 'teacher' && a.role == 'teacher') || (b.role == 'teacher' && a.role == 'student')))
@@ -299,7 +313,7 @@ service cloud.firestore {
       allow create: if signedIn() && userId == uid() && userKeys()
         && request.resource.data.class_id == null && request.resource.data.role == 'student'
         && request.resource.data.status == 'none' && request.resource.data.created_at == request.time
-        && notTrusted(request.resource.data) && notPrincipal(request.resource.data)
+        && notTrusted(request.resource.data) && notPrincipal(request.resource.data) && cleared(request.resource.data)
         && str(request.resource.data.display_name, 1, 40) && str(request.resource.data.public_key, 50, 400)
         && validColor(request.resource.data.color)
         && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == uid();
@@ -334,7 +348,8 @@ service cloud.firestore {
       function myShare(epoch) { return /databases/$(database)/documents/classes/$(cid)/shares/$(string(epoch) + '_' + uid()); }
       allow get: if signedIn() && exists(userPath(uid())) && me().class_id == cid;
       allow list: if false;
-      allow create: if signedIn()
+      // (Same id format as in database.rules.json: another one would block the server's member lists.)
+      allow create: if signedIn() && cid.matches('^[A-Za-z0-9]{20}$')
         && request.resource.data.keys().hasOnly(['name', 'invite_code', 'key_epoch', 'created_by', 'created_at'])
         && request.resource.data.created_by == uid() && request.resource.data.key_epoch == 1
         && request.resource.data.created_at == request.time && str(request.resource.data.name, 2, 60)
@@ -346,6 +361,12 @@ service cloud.firestore {
         || isDelegate(cid) && (
         (onlyChanged(['name']) && str(request.resource.data.name, 2, 60))
         || (onlyChanged(['invite_code']) && getAfter(/databases/$(database)/documents/invites/$(request.resource.data.invite_code)).data.class_id == cid)
+        // automatic admission paused until then (400 days at most), or resumed; new code at the same time or not
+        || (onlyChanged(['invite_code', 'auto_admit_after'])
+            && (request.resource.data.get('auto_admit_after', null) == null || (request.resource.data.auto_admit_after is timestamp
+              && request.resource.data.auto_admit_after < request.time + duration.value(400, 'd')))
+            && (!('invite_code' in changed())
+              || getAfter(/databases/$(database)/documents/invites/$(request.resource.data.invite_code)).data.class_id == cid))
         // the teachers' code moved to secrets/codes: it can only be removed from here
         || (onlyChanged(['teacher_code']) && !('teacher_code' in request.resource.data))
         || (onlyChanged(['key_epoch', 'key_check']) && request.resource.data.key_epoch == resource.data.key_epoch + 1
@@ -374,6 +395,9 @@ service cloud.firestore {
           && str(request.resource.data.wrapped, 10, 200) && str(request.resource.data.iv, 10, 32)
           && getAfter(userPath(request.resource.data.user_id)).data.class_id == cid
           && getAfter(userPath(request.resource.data.user_id)).data.status == 'active'
+          // admitted with the code but not validated yet: the current key only, never the ones of the older messages
+          && (getAfter(userPath(request.resource.data.user_id)).data.get('probation', false) != true
+              || request.resource.data.epoch == getAfter(classPath(cid)).data.key_epoch)
           && (exists(/databases/$(database)/documents/classes/$(cid)/shares/$(string(request.resource.data.epoch) + '_' + uid()))
               || (isDelegate(cid) && request.resource.data.epoch == getAfter(classPath(cid)).data.key_epoch));
         allow update: if false;
@@ -413,9 +437,16 @@ service cloud.firestore {
       match /rate/{userId} {
         allow read: if false;
         allow create, update: if isActiveMember(cid) && userId == uid()
-          && request.resource.data.keys().hasOnly(['last']) && request.resource.data.last == request.time
+          && request.resource.data.keys().hasOnly(['last', 'id']) && request.resource.data.last == request.time
+          && str(request.resource.data.get('id', '-'), 1, 80)
           && (!exists(/databases/$(database)/documents/classes/$(cid)/rate/$(uid()))
               || request.time > resource.data.last + duration.value(slowSecs(cid), 's'));
+      }
+
+      // `id`: the document this step allows.
+      function rated(id) {
+        let r = getAfter(/databases/$(database)/documents/classes/$(cid)/rate/$(uid())).data;
+        return r.last == request.time && r.get('id', id) == id;
       }
 
       // Daily allowance: the collections that can hold big documents (files, stickers, flashcards, wall, lists…) are
@@ -444,9 +475,9 @@ service cloud.firestore {
       function countedPost(id) { return quotaAfter().post == id; }
 
       // Every moderation action on a message is written in the moderation log in the same batch.
-      function logged(id) {
-        return existsAfter(/databases/$(database)/documents/classes/$(cid)/modlog/$(id))
-          && getAfter(/databases/$(database)/documents/classes/$(cid)/modlog/$(id)).data.by == uid();
+      function logged(id, actions, target, ch) {
+        let l = getAfter(/databases/$(database)/documents/classes/$(cid)/modlog/$(id)).data;
+        return l.by == uid() && l.at == request.time && l.action in actions && l.target == target && l.channel == ch;
       }
 
       // Changes to an existing message. Every piece is computed once: Firestore stops a rule after 1 000 operations.
@@ -462,9 +493,9 @@ service cloud.firestore {
         let alive = !('deleted_at' in r);
         let keys = d.diff(r).affectedKeys();
         // Pin / unpin (moderators, written in the moderation log)
-        return (mod && keys.hasOnly(['pinned']) && d.pinned is bool && logged(mid + '_pin'))
+        return (mod && keys.hasOnly(['pinned']) && d.pinned is bool && logged(mid + '_pin', ['pin', 'unpin'], r.user_id, ch))
           // Deletion is "soft": the message disappears for everyone but stays (encrypted) 30 days as evidence.
-          || (can && alive && (r.user_id == uid() || (mod && logged(mid + '_del')))
+          || (can && alive && (r.user_id == uid() || (mod && logged(mid + '_del', ['delete'], r.user_id, ch)))
               && keys.hasOnly(['deleted_at', 'deleted_by', 'pinned'])
               && d.deleted_at == request.time && d.deleted_by == uid() && d.pinned == false)
           // Emoji reactions: each member only adds / changes / removes their own.
@@ -479,7 +510,7 @@ service cloud.firestore {
               && d.votes.diff(r.get('votes', {})).affectedKeys().hasOnly([uid()])
               && (!(uid() in d.votes) || (d.votes[uid()] is int && d.votes[uid()] >= 0 && d.votes[uid()] < 10)))
           // Editing: the author, within 15 minutes, same key (a harassing message can't be rewritten much later).
-          || (can && alive && r.user_id == uid() && keys.hasOnly(['iv', 'ciphertext', 'edited_at']) && d.edited_at == request.time
+          || (can && alive && r.user_id == uid() && keys.hasOnly(['iv', 'ciphertext', 'edited_at']) && notMuted() && d.edited_at == request.time
               && request.time < r.created_at + duration.value(15, 'm')
               && str(d.iv, 10, 32) && str(d.ciphertext, 10, 60000));
       }
@@ -498,7 +529,7 @@ service cloud.firestore {
           && request.resource.data.pinned == false
           && request.resource.data.created_at == request.time
           && str(request.resource.data.iv, 10, 32) && str(request.resource.data.ciphertext, 10, 60000)
-          && getAfter(/databases/$(database)/documents/classes/$(cid)/rate/$(uid())).data.last == request.time;
+          && rated(channel + '/' + mid);
         allow update: if isChannel(channel) && messageUpdate(channel, mid);
         // Permanent removal only once the 30-day retention period is over (after deletion, or after an ephemeral message expired).
         allow delete: if isChannel(channel) && canChannel(cid, channel) && (
@@ -592,8 +623,10 @@ service cloud.firestore {
       }
 
       // Encrypted media, split into ~900 KB chunks.
+      // No list: the ids are only in the encrypted messages, so a student can't go through the files of the staff room.
       match /chunks/{chunkId} {
-        allow read: if isActiveMember(cid);
+        allow get: if isActiveMember(cid);
+        allow list: if false;
         allow create: if isActiveMember(cid)
           && request.resource.data.keys().hasOnly(['uploader', 'n', 'data'])
           && request.resource.data.uploader == uid()
@@ -650,6 +683,8 @@ service cloud.firestore {
         let u = get(userPath(id)).data;
         return u.class_id == cid && u.status == 'active' && u.role != 'teacher';
       }
+      // Admitted with the code but not validated yet: no private conversation or call started with a classmate (answering is fine).
+      function settled() { return me().get('probation', false) != true; }
       function pairPath(pid) { return /databases/$(database)/documents/classes/$(cid)/pairs/$(pid); }
       match /pairs/{pid} {
         function peers() { return pid.split('_'); }
@@ -663,7 +698,7 @@ service cloud.firestore {
         }
         allow get: if isPeer();
         allow list: if isStudent(cid) && uid() in resource.data.members;
-        allow create: if isPeer() && peers()[0] < peers()[1] && classmate(otherPeer())
+        allow create: if isPeer() && settled() && peers()[0] < peers()[1] && classmate(otherPeer())
           && validPair(request.resource.data) && request.resource.data.last_by == uid()
           && request.resource.data.blocked.size() == 0;
         allow update: if isPeer() && validPair(request.resource.data)
@@ -747,14 +782,14 @@ service cloud.firestore {
               || (n.ringing.toSet().difference(o.ringing.toSet()).size() == 0 && o.ringing.toSet().difference(n.ringing.toSet()).hasOnly([uid()])));
         }
         function invitation(n, o) {
-          return uid() in o.in && uid() in n.in && n.state == 'open' && n.rang_at == request.time
+          return settled() && uid() in o.in && uid() in n.in && n.state == 'open' && n.rang_at == request.time
             && n.invited.toSet().hasAll(o.invited)
             && o.ringing.toSet().difference(n.ringing.toSet()).size() == 0
             && n.ringing.toSet().intersection(n.in.toSet()).size() == 0;
         }
         allow get: if invitee(resource.data);
         allow list: if isStudent(cid) && uid() in resource.data.ringing;
-        allow create: if isStudent(cid) && validRoom(request.resource.data)
+        allow create: if isStudent(cid) && settled() && validRoom(request.resource.data)
           && request.resource.data.host == uid() && request.resource.data.invited[0] == uid()
           && request.resource.data.in == [uid()] && request.resource.data.declined.size() == 0
           && request.resource.data.ringing.toSet() == request.resource.data.invited.toSet().difference([uid()].toSet())
@@ -854,7 +889,7 @@ service cloud.firestore {
           && request.resource.data.user_id == uid() && notMuted()
           && isChannel(request.resource.data.channel) && canPost(cid, request.resource.data.channel, request.resource.data)
           // same anti-spam / slow mode as a message sent right away
-          && getAfter(/databases/$(database)/documents/classes/$(cid)/rate/$(uid())).data.last == request.time
+          && rated('scheduled/' + sid)
           && request.resource.data.epoch == get(classPath(cid)).data.key_epoch
           && str(request.resource.data.iv, 10, 32) && str(request.resource.data.ciphertext, 10, 60000)
           && request.resource.data.send_at is timestamp && request.resource.data.send_at > request.time
@@ -1273,7 +1308,8 @@ service cloud.firestore {
           // "I bring it": each member only changes their own list of items
           (resource.data.kind == 'list' && onlyChanged(['claims'])
             && request.resource.data.claims.diff(resource.data.claims).affectedKeys().hasOnly([uid()])
-            && request.resource.data.claims[uid()] is list && request.resource.data.claims[uid()].size() <= 20)
+            && request.resource.data.claims[uid()] is list && request.resource.data.claims[uid()].size() <= 20
+            && request.resource.data.claims[uid()].hasOnly([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]))
           // the organiser ticks who paid
           || (resource.data.kind == 'kitty' && resource.data.by == uid() && onlyChanged(['paid']) && request.resource.data.paid.size() <= 100)
           // lost object found / given back
@@ -1371,7 +1407,7 @@ service cloud.firestore {
             && d.by == uid() && d.focus is int && d.focus >= 5 && d.focus <= 90 && d.pause is int && d.pause >= 1 && d.pause <= 30
             && d.rounds is int && d.rounds >= 1 && d.rounds <= 8
             && d.start is int && d.start > request.time.toMillis() - 60000 && d.start < request.time.toMillis() + 600000
-            && d.people is map && d.people.keys().hasOnly([uid()]) && d.updated_at == request.time;
+            && d.people is map && d.people.keys().hasOnly([uid()]) && d.people.get(uid(), true) == true && d.updated_at == request.time;
         }
         function ended() {
           return resource.data.start + (resource.data.focus + resource.data.pause) * resource.data.rounds * 60000 < request.time.toMillis();
@@ -1380,7 +1416,8 @@ service cloud.firestore {
         allow create: if isActiveMember(cid) && rid == 'current' && validRoom(request.resource.data);
         allow update: if isActiveMember(cid) && (
           (onlyChanged(['people', 'updated_at']) && request.resource.data.updated_at == request.time
-            && request.resource.data.people.diff(resource.data.people).affectedKeys().hasOnly([uid()]))
+            && request.resource.data.people.diff(resource.data.people).affectedKeys().hasOnly([uid()])
+            && request.resource.data.people.get(uid(), true) == true)
           || (ended() && validRoom(request.resource.data)));
         allow delete: if isActiveMember(cid) && (resource.data.by == uid() || isStaff(cid) || ended());
       }
@@ -1392,6 +1429,7 @@ service cloud.firestore {
         allow create: if isStaff(cid)
           && request.resource.data.keys().hasOnly(['action', 'target', 'channel', 'detail', 'by', 'at'])
           && request.resource.data.action in ['delete', 'pin', 'unpin', 'mute', 'unmute', 'kick', 'role', 'slow', 'filter', 'welcome', 'acting', 'xp', 'admit']
+          && (!lid.matches('.*_(del|pin)$') || request.resource.data.action in ['delete', 'pin', 'unpin'])
           && request.resource.data.by == uid() && request.resource.data.at == request.time
           && str(request.resource.data.target, 0, 128) && str(request.resource.data.channel, 0, 40) && str(request.resource.data.detail, 0, 200);
         // a message pinned / unpinned again rewrites its pin record (a deletion record is never rewritten)

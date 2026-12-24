@@ -1,10 +1,12 @@
 // The living backdrop behind the interface, one per style:
 //  🌸 Sakura — a Japanese dusk drawn on a 2D canvas (sky, setting sun, Mount Fuji, layered mountains, a torii, a
 //     blossoming branch) with petals that keep falling. The scenery is painted once; only the petals move.
+//  🚀 Espace — stars, nebulae, a ringed planet, shooting stars and a small rocket (space-scene.js).
 //  💧 Liquid Glass — soft blobs of colour drifting behind the glass. They are plain CSS (see skin-glass.css): nothing
 //     to draw here, only the little reactions (pulse, jump, celebration).
 // Same small interface as the former 3D scene, so the rest of the app doesn't care: setMode, pulse, warpJump, celebrate.
 import { chosenQuality } from './quality.js';
+import { createSpaceScene } from './space-scene.js';
 
 const TAU = Math.PI * 2;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,8 +29,13 @@ export function createBackdrop(canvas) {
   let frame = 0; let last = 0; let gust = 0; let glow = 0;
 
   const eco = () => quality === 'eco';
+  let space = null;             // 🚀 built the first time the style is used
+  const onCanvas = () => skin === 'sakura' || skin === 'space';
   const wanted = () => Math.round((mode === 'app' ? 16 : mode === 'gate' ? 30 : 46) * (eco() ? 0.5 : 1) * Math.min(1.4, Math.max(0.6, W / 1200)));
-  const fps = () => (mode === 'app' ? (eco() ? 8 : 14) : (eco() ? 20 : 30));
+  const fps = () => {
+    if (skin === 'space') return space.reacting() ? 30 : mode === 'app' ? (eco() ? 8 : 18) : (eco() ? 18 : 30);
+    return mode === 'app' ? (eco() ? 8 : 14) : (eco() ? 20 : 30);
+  };
 
   function petal(anywhere) {
     const depth = 0.45 + Math.random() * 0.75;   // far petals are smaller and slower
@@ -182,6 +189,7 @@ export function createBackdrop(canvas) {
     const t = now / 1000;
     const dt = Math.min(0.08, last ? (now - last) / 1000 : 0.016);
     last = now;
+    if (skin === 'space') { space.draw(g, t, dt, !calm()); return; }
     g.drawImage(scenery, 0, 0);
     if (sky) lightOfDusk(t, dt);
     if (glow > 0.01) {   // the sun flares for a moment
@@ -208,14 +216,27 @@ export function createBackdrop(canvas) {
 
   function loop(now) {
     frame = 0;
-    if (skin !== 'sakura' || document.hidden) return;
+    if (!onCanvas() || document.hidden) return;
     if (!last || now - last >= 1000 / fps() - 2) draw(now);
-    if (!calm() || extra.length || gust > 0.02 || glow > 0.02) frame = requestAnimationFrame(loop);
+    const busy = skin === 'space' ? space.busy() : extra.length || gust > 0.02 || glow > 0.02;
+    if (!calm() || busy) frame = requestAnimationFrame(loop);
   }
-  const kick = () => { if (skin === 'sakura' && !frame && !document.hidden) frame = requestAnimationFrame(loop); };
+  const kick = () => { if (onCanvas() && !frame && !document.hidden) frame = requestAnimationFrame(loop); };
 
   function resize() {
-    if (skin !== 'sakura') return;
+    if (!onCanvas()) return;
+    if (skin === 'space') {
+      ratio = eco() ? 1 : Math.min(1.25, devicePixelRatio || 1);
+      W = Math.max(1, Math.round(innerWidth * ratio)); H = Math.max(1, Math.round(innerHeight * ratio));
+      canvas.width = W; canvas.height = H;
+      space = space || createSpaceScene();
+      space.setMode(mode);
+      space.resize(W, H, ratio, quality);
+      last = 0;
+      draw(performance.now());
+      kick();
+      return;
+    }
     ratio = 1;   // the painting is soft: full resolution only made each frame 2 to 4 times heavier
     W = Math.max(1, Math.round(innerWidth * ratio)); H = Math.max(1, Math.round(innerHeight * ratio));
     canvas.width = W; canvas.height = H;
@@ -228,7 +249,8 @@ export function createBackdrop(canvas) {
   }
   function setSkin(key) {
     skin = key;
-    if (skin === 'sakura') resize();
+    cancelAnimationFrame(frame); frame = 0;
+    if (onCanvas()) resize();
     else { cancelAnimationFrame(frame); frame = 0; }
   }
 
@@ -268,6 +290,7 @@ export function createBackdrop(canvas) {
     setMode(m) {
       if (m === mode) return;
       mode = m;
+      if (skin === 'space') { space.setMode(m); kick(); }
       if (skin === 'sakura') { const n = wanted(); while (petals.length > n) petals.pop(); while (petals.length < n) petals.push(petal(true)); kick(); }
     },
     setSkin,
@@ -275,18 +298,19 @@ export function createBackdrop(canvas) {
     setQuality(q) { quality = q; resize(); },
     /** A little sign of life (message sent, button pressed). */
     pulse() {
+      if (skin === 'space') { if (!calm()) { space.pulse(); kick(); } return; }
       if (skin === 'sakura') { glow = 1; gust = Math.max(gust, 0.25); kick(); } else wallpaperClass('pulse', 800);
     },
     /** Transition between two screens (login → app). */
     async warpJump() {
       if (calm()) return;
-      if (skin === 'sakura') { gust = 1; glow = 0.8; for (let i = 0; i < (eco() ? 20 : 50); i++) extra.push(Object.assign(petal(true), { x: W + Math.random() * W * 0.6 })); kick(); } else wallpaperClass('warp', 900);
+      if (skin === 'space') { space.warp(); kick(); } else if (skin === 'sakura') { gust = 1; glow = 0.8; for (let i = 0; i < (eco() ? 20 : 50); i++) extra.push(Object.assign(petal(true), { x: W + Math.random() * W * 0.6 })); kick(); } else wallpaperClass('warp', 900);
       await wait(650);
     },
     /** Something to celebrate (account created, birthday…). */
     celebrate(big) {
       if (calm()) return;
-      if (skin === 'sakura') {
+      if (skin === 'space') { space.celebrate(big); kick(); } else if (skin === 'sakura') {
         const n = (big ? 120 : 50) * (eco() ? 0.5 : 1);
         for (let i = 0; i < n; i++) extra.push(Object.assign(petal(false), { gold: i % 3 === 0, y: -20 - Math.random() * H * 0.5, vy: (60 + Math.random() * 80) * ratio }));
         glow = 1;

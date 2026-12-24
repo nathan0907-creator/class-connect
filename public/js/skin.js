@@ -1,10 +1,10 @@
-// The two looks of Class Connect: 🌸 Sakura (Japanese dusk, falling petals, paper panels) and 💧 Liquid Glass
-// (translucent glass, the way an iPhone looks). The choice is asked once, at the first launch after the redesign, and
+// The three looks of Class Connect: 🌸 Sakura (Japanese dusk, falling petals, paper panels), 💧 Liquid Glass
+// (translucent glass, the way an iPhone looks) and 🚀 Espace (stars, nebulae and a ringed planet). The choice is asked once, the first time the class opens, and
 // kept on this device; it can be changed at any time from « 🎨 Style de l'appli ».
-// A tiny inline script in index.html applies the saved style before the first paint (no flash); `?skin=sakura` or
-// `?skin=glass` in the address shows a style without saving it (handy to compare).
-import { state, emit } from './state.js';
-import { $, $$, h, modal, toast } from './ui.js';
+// A tiny inline script in index.html applies the saved style before the first paint (no flash); `?skin=sakura`,
+// `?skin=glass` or `?skin=space` in the address shows a style without saving it (handy to compare).
+import { state, emit, on } from './state.js';
+import { $, $$, h, modal, toast, popupTurn } from './ui.js';
 import { QUALITY, savedQuality, saveQuality, chosenQuality, autoQuality, applyQualityClass } from './quality.js';
 
 const KEY = 'cc-skin';
@@ -19,12 +19,17 @@ export const SKINS = {
     text: 'Du verre translucide et des couleurs vives, comme sur un iPhone.',
     fonts: null,
   },
+  space: {
+    label: 'Espace', emoji: '🚀', color: '#070519',
+    text: 'En orbite : étoiles, nébuleuses, une planète à anneaux et des néons.',
+    fonts: 'Orbitron:wght@500;600;700;800',
+  },
 };
 // Words that follow the style (elements carrying data-txt="key").
 const TXT = {
-  tagline: { sakura: 'Le jardin secret de ta classe.', glass: 'La messagerie chiffrée de ta classe.' },
-  welcome: { sakura: 'Bienvenue au jardin', glass: 'Connexion' },
-  cta: { sakura: 'Entrer', glass: 'Continuer' },
+  tagline: { sakura: 'Le jardin secret de ta classe.', glass: 'La messagerie chiffrée de ta classe.', space: 'Ta classe, en orbite.' },
+  welcome: { sakura: 'Bienvenue au jardin', glass: 'Connexion', space: 'Prêt au décollage' },
+  cta: { sakura: 'Entrer', glass: 'Continuer', space: 'Décoller' },
 };
 
 const root = document.documentElement;
@@ -47,7 +52,8 @@ export function applySkin(key = currentSkin()) {
   loadFonts(key);
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', SKINS[key].color);
   // Tab icon, home-screen icon (iPhone) and install manifest (Android, computers) in the colours of the style.
-  const icons = { favicon: `img/favicon-${key}.png`, apple: key === 'sakura' ? 'img/apple-touch-icon-sakura-v2.png' : 'img/apple-touch-icon-v2.png', manifest: key === 'sakura' ? 'site-sakura.webmanifest' : 'site.webmanifest' };
+  // (🚀 Espace shares the icons and the manifest of Liquid Glass.)
+  const icons = { favicon: `img/favicon-${key === 'sakura' ? 'sakura' : 'glass'}.png`, apple: key === 'sakura' ? 'img/apple-touch-icon-sakura-v2.png' : 'img/apple-touch-icon-v2.png', manifest: key === 'sakura' ? 'site-sakura.webmanifest' : 'site.webmanifest' };
   $$('link[data-skin-icon]').forEach((l) => { const href = icons[l.dataset.skinIcon]; if (href && l.getAttribute('href') !== href) l.setAttribute('href', href); });
   $$('[data-txt]').forEach((el) => { const t = TXT[el.dataset.txt]?.[key]; if (t) el.textContent = t; });
   state.space?.setSkin?.(key);
@@ -59,10 +65,10 @@ function choose(key) {
   applySkin(key);
 }
 
-// ------------------------------------------------------------ the two cards (a small drawing of the app in each style)
+// ------------------------------------------------------------ the three cards (a small drawing of the app in each style)
 function miniature(key) {
   return h(`div.sp-mini.sp-mini-${key}`, { 'aria-hidden': 'true' },
-    h('div.sp-sky', key === 'sakura' ? [h('i.sp-sun'), h('i.sp-hill'), h('i.sp-hill.b'), h('i.sp-petal'), h('i.sp-petal.b'), h('i.sp-petal.c'), h('i.sp-petal.d')] : [h('i.sp-blob'), h('i.sp-blob.b'), h('i.sp-blob.c')]),
+    h('div.sp-sky', key === 'space' ? [h('i.sp-stars'), h('i.sp-planet'), h('i.sp-ring'), h('i.sp-shoot')] : key === 'sakura' ? [h('i.sp-sun'), h('i.sp-hill'), h('i.sp-hill.b'), h('i.sp-petal'), h('i.sp-petal.b'), h('i.sp-petal.c'), h('i.sp-petal.d')] : [h('i.sp-blob'), h('i.sp-blob.b'), h('i.sp-blob.c')]),
     h('div.sp-window',
       h('div.sp-bar', h('i'), h('b'), h('span')),
       h('div.sp-msgs', h('p', 'Salut la classe !'), h('p.me', 'On révise ensemble ce soir ?'), h('p', 'Oui, 18 h')),
@@ -76,7 +82,7 @@ function card(key, onPick) {
     h('span.sp-cta', 'Choisir ce style'));
 }
 
-/** Full-screen choice at the first launch after the redesign. */
+/** Full-screen choice, the first time the class opens on this device (never before the sign-in: one thing at a time). */
 function firstLaunch() {
   Object.keys(SKINS).forEach(loadFonts);
   let done = false;
@@ -97,16 +103,15 @@ function firstLaunch() {
   });
   const box = h('div.style-pick', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sp-title' },
     h('div.sp-inner',
-      h('p.sp-kicker', 'Nouveau design'),
       h('h1#sp-title', 'Choisis ton style'),
-      h('p.sp-lead', 'Class Connect change entièrement de look. Deux styles au choix : prends celui qui te plaît, tu pourras changer d\'avis quand tu veux.'),
+      h('p.sp-lead', 'Trois styles au choix : prends celui qui te plaît, tu pourras changer d\'avis quand tu veux.'),
       h('div.sp-cards', cards)));
   document.body.append(box);
   requestAnimationFrame(() => box.classList.add('in'));
   cards[0].focus({ preventScroll: true });
 }
 
-/** « 🎨 Style de l'appli »: the same two cards, plus the performance level. */
+/** « 🎨 Style de l'appli »: the same three cards, plus the performance level. */
 function openStylePicker() {
   Object.keys(SKINS).forEach(loadFonts);
   const now = currentSkin();
@@ -148,5 +153,9 @@ export function initSkin() {
   applySkin(forced() || saved() || currentSkin());
   document.addEventListener('cc-quality-auto', () => toast('Animations allégées pour garder l\'appli fluide ⚡ (réglable dans « 🎨 Style de l\'appli »)'));
   $$('[data-action="theme"]').forEach((b) => b.addEventListener('click', openStylePicker));
-  if (!saved() && !forced()) firstLaunch();
+  if (saved() || forced()) return;
+  const off = on('app-ready', () => {
+    off();
+    popupTurn(0).then(() => { if (!saved()) firstLaunch(); });
+  });
 }

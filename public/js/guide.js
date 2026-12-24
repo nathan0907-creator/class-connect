@@ -11,7 +11,7 @@ const TOPICS = {
     label: 'Créer un compte',
     body: () => [
       h('ol.guide-steps',
-        step(1, 'Invente un pseudo', 'Dans « Pseudo ou adresse e-mail », tape le pseudo que tu veux (3 à 24 caractères : lettres, chiffres, _ . -), puis touche ', h('b', cta()), '. S\'il est libre, on passe à la création de ton compte.'),
+        step(1, 'Invente un pseudo', 'Dans « Pseudo ou adresse e-mail », tape le pseudo que tu veux (3 à 24 caractères, sans accent ni espace : « lea_martin » plutôt que « Léa Martin »), puis touche ', h('b', cta()), '. S\'il est libre, on passe à la création de ton compte ; sinon, choisis-en un autre.'),
         step(2, 'Choisis un mot de passe', 'Au moins 10 caractères, pas un mot trop courant. La barre de couleur t\'indique s\'il est assez solide. Retape-le dans « Confirmer ».'),
         step(3, 'Ajoute ton e-mail (conseillé)', 'C\'est facultatif, mais c\'est le ', h('b', 'seul moyen'), ' de récupérer ton compte si tu oublies ton mot de passe. Tu pourras aussi te connecter avec.'),
         step(4, 'Accepte les CGU puis « Créer mon compte »', 'Ton compte est prêt ! Il ne reste qu\'à rejoindre ta classe.')),
@@ -35,9 +35,9 @@ const TOPICS = {
     body: () => [
       h('ol.guide-steps',
         step(1, 'Avec un lien ou un QR code', 'Ouvre simplement le lien envoyé par ton délégué (ou scanne le QR code), puis connecte-toi ou crée ton compte : ta demande part toute seule.'),
-        step(2, 'Avec un code', 'Sinon, dans « Rejoindre une classe », tape le code du type ', h('b', 'ABCD-EFGH'), ' donné par ton délégué. Professeurs : utilisez le code professeur.'),
-        step(3, 'Attends la validation', 'Un délégué doit accepter ta demande (écran « En attente de validation »). Dès qu\'il valide, tu entres dans la classe automatiquement.'),
-        step(4, 'Tu es délégué ?', 'Si ta classe n\'existe pas encore, choisis « Créer une classe ». Tu pourras ensuite partager le lien d\'invitation depuis l\'onglet Délégué.')),
+        step(2, 'Avec un code', 'Sinon, dans « Rejoindre une classe », tape ou colle le code du type ', h('b', 'ABCD-EFGH'), ' donné par ton délégué : il part tout seul dès qu\'il est complet. Professeurs : utilisez le code professeur.'),
+        step(3, 'Préviens ton délégué', 'Tu entres dès qu\'un délégué ouvre Class Connect. Sur l\'écran d\'attente, touche « Prévenir mon délégué » pour lui envoyer un message.'),
+        step(4, 'Tu es délégué ?', 'Si ta classe n\'existe pas encore, choisis « Créer une classe » : le code et le QR code à partager s\'affichent tout de suite. Tu les retrouves ensuite dans Classe → Délégué.')),
       tip('🔑 « En attente de la clé… » après la validation ? Un membre déjà dans la classe doit être en ligne pour te transmettre la clé de chiffrement : ça se fait tout seul.'),
     ],
   },

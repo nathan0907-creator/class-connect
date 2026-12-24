@@ -1,7 +1,7 @@
-// Welcome video, shown once on each device when the app starts: the window can only be closed after a few seconds,
+// Welcome video, shown once on each device when the class opens (never before the sign-in): the window can only be closed after a few seconds,
 // then it never comes back. YouTube is only contacted when the viewer presses play (privacy-enhanced mode, no cookies
 // before that); until then, the thumbnail stands in.
-import { h, modal } from './ui.js';
+import { h, modal, popupTurn } from './ui.js';
 
 const SEEN = 'cc-welcome-video';
 const VIDEO = 'MoY4GiYLRb8';
@@ -10,6 +10,7 @@ const WAIT = 5;   // seconds before the window can be closed
 const seen = () => { try { return localStorage.getItem(SEEN) === '1'; } catch { return false; } };
 const markSeen = () => { try { localStorage.setItem(SEEN, '1'); } catch { /* private mode: shown again next time */ } };
 
+let started = false;
 let done = Promise.resolve();
 /** Resolves once the welcome video is closed (at once if it isn't shown), so other intros don't stack on top of it. */
 export const welcomeVideoDone = () => done;
@@ -55,6 +56,8 @@ function show(onClosed) {
 }
 
 export function initWelcomeVideo() {
-  if (seen()) return;
-  done = new Promise((resolve) => setTimeout(() => show(resolve), 600));
+  if (started || seen()) return;
+  started = true;
+  // After the invitation of a new class and the choice of the style, before the news.
+  done = popupTurn(0.5).then(() => new Promise((resolve) => show(resolve)));
 }

@@ -43,7 +43,7 @@ if (fs.existsSync(swFile)) {
     ...fs.readdirSync(path.join(root, 'js')).filter((n) => n.endsWith('.js')).map((n) => `js/${n}?v=${version}`),
     // Big install icons (512 px), the share image and the background paintings are not needed offline (a gradient
     // stands in for the paintings): they would only slow the first visit.
-    ...fs.readdirSync(path.join(root, 'img')).filter((n) => !/-512\.png$|^og-image|^bg-/.test(n)).map((n) => `img/${n}`),
+    ...fs.readdirSync(path.join(root, 'img')).filter((n) => /\.\w+$/.test(n) && !/-512\.png$|^og-image|^bg-/.test(n)).map((n) => `img/${n}`),
   ];
   rewrite(swFile, (s) => s
     .replace("const VERSION = 'dev';", `const VERSION = '${version}';`)

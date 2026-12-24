@@ -13,7 +13,7 @@ import {
   collectTexts,
 } from './modbot.js';
 import { h, modal, toast, toastError, confirmDialog } from './ui.js';
-import { memberName, memberRawName } from './state.js';
+import { memberName, memberRawName, emit } from './state.js';
 
 /** An error the callers' toastError ignores: the bot already explained why nothing was sent. */
 export const quietError = (message = 'Envoi annulé') => Object.assign(new Error(message), { quiet: true });
@@ -66,6 +66,7 @@ export async function allowText(value, { mode = 'send', label = '', repeat = fal
   if (mode === 'report') { if (r.help) showHelp(r.help, r.help.kind === 'selfharm' ? 'author' : 'reader'); return true; }
   if (r.block) {
     toast(r.message, 'error', 8000);
+    if (!r.help) emit('mascot:block', { text: texts.map(maskBad).join(' ') });   // no joke when someone may be in distress
     const s = recordStrike(strikeCategory(r));
     if (s.message) setTimeout(() => toast(s.message, 'error', 8000), 600);
     if (r.help) showHelp(r.help, 'author');
@@ -88,7 +89,7 @@ export async function mediaOk(file) {
   for (;;) {
     const r = await checkMedia(file);
     if (r.ok) return { ok: true, blur: !!r.blur };
-    if (!r.retry) { toast(`🤖 ${file?.type?.startsWith('video/') ? 'Vidéo' : 'Image'} refusée par la modération automatique (${r.reason}).`, 'error', 7000); return null; }
+    if (!r.retry) { emit('mascot:block', { text: '🖼️ image' }); toast(`🤖 ${file?.type?.startsWith('video/') ? 'Vidéo' : 'Image'} refusée par la modération automatique (${r.reason}).`, 'error', 7000); return null; }
     const again = await confirmDialog('🤖 Vérification impossible',
       `L'image n'a pas pu être vérifiée (${r.reason}). Sans vérification, elle ne part pas. Vérifie ta connexion puis réessaie.`,
       { danger: false, label: 'Réessayer' });

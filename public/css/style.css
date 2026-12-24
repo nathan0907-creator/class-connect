@@ -2595,7 +2595,7 @@ body:not(.can-pm) .dm-tabs { display: none; }
 @keyframes pk-jump { 0%, 100% { transform: translateY(0) scale(1, 1); } 15% { transform: translateY(2px) scale(1.1, .88); } 55% { transform: translateY(-24px) scale(.95, 1.07); } 85% { transform: translateY(0) scale(1.07, .93); } }
 .peek .pk.cool .pk-glasses { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .peek * { animation: none !important; transition: none !important; } }
-.peek .pk-hand { filter: brightness(1.18); }
+
 
 /* ------------------------------------------------------------ small motions everywhere */
 .pk-confetti { position: absolute; left: 50%; top: 90px; width: 0; height: 0; pointer-events: none; z-index: 20; }
@@ -2622,3 +2622,61 @@ body:not(.can-pm) .dm-tabs { display: none; }
 .card { transition: translate .22s cubic-bezier(.2, .8, .3, 1), box-shadow .22s; }
 @media (hover: hover) { .card:hover { translate: 0 -2px; } }
 @media (prefers-reduced-motion: reduce) { .auth-card form.step.active > *, .reactions > *, .send-btn .ico, .stage-mark { animation: none !important; } .card:hover { translate: none; } }
+
+/* ------------------------------------------------------------ 🔵 Orbi (js/mascot.js) */
+.orbi { position: fixed; right: -12px; bottom: calc(168px + env(safe-area-inset-bottom)); z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+.orbi[hidden] { display: none; }
+.orbi > * { pointer-events: auto; }
+.ob-orb { width: 62px; height: 62px; padding: 0; border: 0; background: none; cursor: pointer; filter: drop-shadow(0 8px 14px rgba(20, 90, 220, .55)); position: relative; z-index: 2; }
+.ob-orb svg { width: 100%; height: 100%; overflow: visible; animation: ob-float 3.6s ease-in-out infinite; }
+.ob-orb:hover { translate: -8px 0; }
+@keyframes ob-float { 50% { translate: 0 -5px; rotate: -4deg; } }
+.ob-eye { transform-box: fill-box; transform-origin: center; animation: ob-blink 4.2s infinite; }
+@keyframes ob-blink { 0%, 93%, 100% { scale: 1 1; } 96% { scale: 1 .1; } }
+.ob-ring { animation: ob-ring 2.4s ease-in-out infinite; }
+@keyframes ob-ring { 50% { transform: translateY(-4px); opacity: .6; } }
+.ob-jaw { transform-origin: 50px 72px; scale: 0; transition: scale .2s cubic-bezier(.34, 1.56, .64, 1); }
+.ob-orb.open .ob-jaw { scale: 1.2; }
+.ob-orb.open .ob-smile, .ob-orb.chew .ob-smile { opacity: 0; }
+.ob-orb.chew .ob-jaw { animation: ob-chew .3s ease-in-out 3; }
+@keyframes ob-chew { 0%, 100% { scale: .8 .15; } 50% { scale: .9 .7; } }
+.ob-orb.cheer svg { animation: ob-cheer .5s ease-in-out 4; }
+@keyframes ob-cheer { 50% { translate: 0 -20px; rotate: 14deg; } }
+.ob-bite { position: fixed; z-index: 59; max-width: min(240px, 60vw); padding: 10px 14px; border-radius: 16px 16px 4px 16px; background: #e5484d; color: #fff; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 10px 30px -10px #000; pointer-events: none; }
+.ob-say { max-width: 220px; margin-right: 22px; padding: 9px 13px; border-radius: 16px 16px 4px 16px; background: #fff; color: #10203f; font-size: 13px; font-weight: 600; box-shadow: 0 10px 30px -12px #000; animation: ob-in .3s cubic-bezier(.34, 1.56, .64, 1); }
+.ob-say[hidden], .ob-panel[hidden] { display: none; }
+.ob-panel { width: min(310px, calc(100vw - 28px)); margin-right: 20px; padding: 12px; border-radius: 20px; background: rgba(16, 20, 52, .96); border: 1px solid rgba(143, 227, 255, .35); box-shadow: 0 24px 60px -20px #000; animation: ob-in .32s cubic-bezier(.34, 1.56, .64, 1); display: grid; gap: 8px; color: var(--text); }
+html[data-skin="sakura"] .ob-panel { background: rgba(48, 17, 54, .97); }
+@keyframes ob-in { from { opacity: 0; scale: .7; translate: 20px 20px; } }
+.ob-head { display: flex; justify-content: space-between; align-items: center; }
+.ob-x { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; padding: 4px 8px; }
+.ob-log { max-height: 200px; overflow-y: auto; display: grid; gap: 6px; }
+.ob-log p { margin: 0; padding: 8px 11px; border-radius: 13px; font-size: 13px; line-height: 1.4; animation: ob-in .25s; }
+.ob-a { background: rgba(255, 255, 255, .09); justify-self: start; }
+.ob-q { background: #1f6fe0; color: #fff; justify-self: end; }
+.ob-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 92px; overflow-y: auto; }
+.ob-chips button { border: 1px solid rgba(143, 227, 255, .35); background: none; color: inherit; border-radius: 99px; padding: 5px 9px; font-size: 11.5px; cursor: pointer; }
+.ob-panel form { display: flex; gap: 6px; }
+.ob-panel input { flex: 1; min-width: 0; padding: 8px 11px; border-radius: 12px; border: 1px solid var(--border); background: rgba(0, 0, 0, .25); color: inherit; font-size: 16px; }
+.ob-hide { justify-self: center; font-size: 11.5px; opacity: .7; }
+body:has(.modal-backdrop) .orbi, body:has(.call-screen) .orbi { display: none; }
+@media (prefers-reduced-motion: reduce) { .orbi * { animation: none !important; transition: none !important; } }
+
+/* ------------------------------------------------------------ invitation code: 8 boxes that spin (js/codetrain.js) */
+.ct { display: block; position: relative; }
+.ct-line { display: flex; justify-content: center; align-items: flex-start; gap: 4px; position: relative; }
+.ct-box { flex: 0 1 36px; min-width: 0; height: 46px; display: grid; place-items: center; border-radius: 11px; border: 2px solid var(--border); background: rgba(0, 0, 0, .28); font: 700 20px var(--font-display); color: var(--text); transition: background-color .25s, border-color .25s, scale .25s cubic-bezier(.34, 1.56, .64, 1), box-shadow .25s; }
+.ct-box.full { border-color: rgba(255, 255, 255, .45); animation: ct-type .25s cubic-bezier(.34, 1.56, .64, 1); }
+.ct-box.next { border-color: #7fd8ff; box-shadow: 0 0 0 3px rgba(127, 216, 255, .25); }
+.ct-box.grey { background: #6b6f7d; border-color: #9a9eac; color: #fff; }
+.ct-box.ok { background: #1fa463; border-color: #6ff0ae; color: #fff; scale: 1.14; box-shadow: 0 0 18px rgba(48, 220, 130, .65); }
+.ct-box.bad { background: #e5484d; border-color: #ffa0a3; color: #fff; scale: 1.24; box-shadow: 0 0 22px rgba(229, 72, 77, .8); animation: ct-shake .4s ease-in-out 2; }
+.ct-dash { flex: 0 0 8px; height: 2px; margin-top: 22px; background: currentColor; opacity: .4; transition: opacity .2s; }
+.ct.spin .ct-dash { opacity: 0; }
+.ct input.code-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; }
+@keyframes ct-type { from { scale: .75; } }
+@keyframes ct-shake { 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+@media (prefers-reduced-motion: reduce) { .ct-box { animation: none !important; transition: none; } }
+
+/* phone: Orbi peeks from the edge instead of covering the messages */
+@media (max-width: 700px) { .orbi { right: -20px; bottom: calc(150px + env(safe-area-inset-bottom)); } .ob-orb { width: 46px; height: 46px; opacity: .92; } .ob-say, .ob-panel { margin-right: 30px; } }

@@ -18,7 +18,7 @@ const MUTANTS = [
   ['messages privés lisibles par toute la classe', "allow read: if isActiveMember(cid) && (sid == uid() || isDelegate(cid)", 'allow read: if isActiveMember(cid) && (true || isDelegate(cid)'],
   ['pas d\'anti-spam', "|| request.time > resource.data.last + duration.value(slowSecs(cid), 's'));", '|| true);'],
   ['un élève réduit au silence peut quand même écrire', '&& request.resource.data.user_id == uid() && notMuted()', '&& request.resource.data.user_id == uid()'],
-  ['suppression par un modérateur sans trace', "(r.user_id == uid() || (mod && logged(mid + '_del')))", '(r.user_id == uid() || mod)'],
+  ['suppression par un modérateur sans trace', "(r.user_id == uid() || (mod && logged(mid + '_del', ['delete'], r.user_id, ch)))", '(r.user_id == uid() || mod)'],
   ['jetons de notification lisibles', "match /push_tokens/{id} {\n      allow read: if false;", "match /push_tokens/{id} {\n      allow read: if signedIn();"],
   ['réactions des autres modifiables', "d.reactions.diff(r.get('reactions', {})).affectedKeys().hasOnly([uid()])", 'true'],
   ['adhésion sans validation', "&& a.status == 'pending' && a.class_id is string", "&& a.status in ['pending', 'active'] && a.class_id is string"],
@@ -43,17 +43,30 @@ const MUTANTS = [
   ['session fermée à distance encore acceptée', "request.auth.token.auth_time >= u.sessions_after; }", 'true; }'],
   ['un élève se porte garant de la clé d\'un autre', "allow create, update: if (isDelegate(cid) || isTeacher(cid)) && userId != uid()", 'allow create, update: if isActiveMember(cid) && userId != uid()'],
   ['empreinte de la clé de classe remplaçable', "&& !(string(epoch) in resource.data.get('key_check', {}))", ''],
+  // Deuxième audit : le 4e élément limite les tests lancés (plus rapide)
+  ['2e audit : anciennes clés données avant validation', "data.get('probation', false) != true\n              || request.resource.data.epoch", "data.get('probation', false) != 'x'\n              || request.resource.data.epoch", 'Deuxième audit'],
+  ['2e audit : ancien code encore valable', "get(classPath(a.class_id)).data.invite_code == code);", 'true);', 'Deuxième audit'],
+  ['2e audit : ancien code prof encore valable', "? ((exists(codes) && get(codes).data.teacher_code == code)", '? (true', 'Deuxième audit'],
+  ['2e audit : admission automatique pendant la pause', '(after == null || request.time > after)', 'true', 'Deuxième audit'],
+  ['2e audit : retour avec une nouvelle clé admis tout seul', "&& !exists(/databases/$(database)/documents/classes/$(cid)/stats/$(userId));", ';', 'Deuxième audit'],
+  ['2e audit : plusieurs messages pour une seule limite', "&& r.get('id', id) == id;", ';', 'Deuxième audit'],
+  ['2e audit : liste des fichiers', "allow get: if isActiveMember(cid);\n        allow list: if false;", 'allow read: if isActiveMember(cid);', 'Deuxième audit'],
+  ['2e audit : contact privé avant validation', "me().get('probation', false) != true; }", 'true; }', 'Deuxième audit'],
+  ['2e audit : réécrire en sourdine', "'edited_at']) && notMuted()", "'edited_at'])", 'Deuxième audit'],
+  ['2e audit : remplacement préparé à la création', 'notPrincipal(request.resource.data) && cleared(request.resource.data)', 'notPrincipal(request.resource.data)', 'Deuxième audit'],
+  ['2e audit : remplacement trop long repris', "a.role != 'deputy' || !(a.get", "true || !(a.get", 'Deuxième audit'],
+  ['2e audit : journal mensonger', "l.action in actions && l.target == target && l.channel == ch", 'true', 'Deuxième audit'],
 ];
 
 // Only some of them: node tests/mutation.mjs "mot du nom"
 const only = process.argv[2] ? new RegExp(process.argv[2], 'i') : null;
 let survived = 0;
-for (const [name, from, to] of MUTANTS) {
+for (const [name, from, to, suite] of MUTANTS) {
   if (only && !only.test(name)) continue;
   if (!original.includes(from)) { console.log(`⚠  mutant introuvable (règle modifiée ?) : ${name}`); survived++; continue; }
   const file = path.join(os.tmpdir(), `cc-mutant-${Date.now()}.rules`);
   fs.writeFileSync(file, original.replace(from, to));
-  const r = spawnSync(process.execPath, ['--test', path.join(root, 'tests', 'rules.test.mjs')], {
+  const r = spawnSync(process.execPath, ['--test', ...(suite ? [`--test-name-pattern=${suite}`] : []), path.join(root, 'tests', 'rules.test.mjs')], {
     env: { ...process.env, RULES_FILE: file }, encoding: 'utf8',
   });
   fs.rmSync(file, { force: true });

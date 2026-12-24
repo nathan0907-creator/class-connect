@@ -7,7 +7,7 @@ import { initializeApp, cert, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { clockIn, inQuiet, weekLetter, digestText } from './clock.mjs';
-import { DATABASE_URL, syncMembers, tokenAllowed } from './members.mjs';
+import { DATABASE_URL, syncMembers, tokenAllowed, sendAll, extraTokens, newRequests } from './members.mjs';
 import { runCleanup } from './cleanup.mjs';
 
 const SITE = 'https://nathan0907-creator.github.io/class-connect/';
@@ -42,32 +42,66 @@ const beat = pc.get('at');
 const activeUsers = async () => new Map((await db.collection('users').where('status', '==', 'active').get()).docs.map((d) => [d.id, d.data()]));
 // The classes' member lists for the Realtime Database rules (presence, « … écrit », whiteboard).
 const updateMembers = (list) => syncMembers(list).catch((err) => log('⚠ listes de membres :', why(err)));
+let users;
+let tokens;
+let classes;
+const className = (cid) => classes.get(cid)?.name || 'ta classe';
+const loadAll = async () => {
+  tokens = new Map((await db.collection('push_tokens').get()).docs.map((d) => [d.id, { uid: d.get('uid'), token: d.get('token'), at: d.get('updated_at')?.seconds || 0, quiet: d.get('quiet') || null, digest: !!d.get('digest'), tz: d.get('tz') || 'Europe/Paris' }]));
+  for (const id of extraTokens(tokens)) { tokens.delete(id); await db.doc(`push_tokens/${id}`).delete().catch(() => {}); }
+  classes = new Map((await db.collection('classes').get()).docs.map((d) => [d.id, d.data()]));
+};
+
+/** Returns the number of devices reached. */
+async function sendTokens(targets, data) {
+  if (!targets.length) return 0;
+  const res = await sendAll(targets.map(([, t]) => ({ token: t.token, data, webpush: { headers: { Urgency: 'high', TTL: String(24 * 3600) } } })), (part) => getMessaging().sendEach(part));
+  const dead = res.responses.map((r, i) => (!r.success && DEAD_TOKEN.has(r.error?.code) ? targets[i][0] : null)).filter(Boolean);
+  await Promise.all(dead.map((id) => db.doc(`push_tokens/${id}`).delete().catch(() => {})));
+  sent.ok += res.successCount; sent.total += targets.length; sent.dead += dead.length;
+  return res.successCount;
+}
+const sendTo = (recipients, data) => sendTokens([...tokens].filter(([, t]) => recipients.has(t.uid) && tokenAllowed(t, users.get(t.uid)) && !inQuiet(t)), data);
+
+/**
+ * Someone asks to join: their delegates open the app, which lets them in. Returns the requests announced; the ones that
+ * reached nobody (quiet hours, no device) are tried again at the next passage.
+ */
+async function announceRequests(waiting) {
+  const before = state.pending || [];
+  const { byClass, told } = newRequests(waiting, users, before);
+  const missed = new Set();
+  for (const [cid, { count, delegates }] of byClass) {
+    const reached = await sendTo(new Set(delegates), {
+      title: count > 1 ? `👋 ${count} personnes veulent entrer` : '👋 Quelqu\'un veut entrer',
+      body: `Ouvre Class Connect pour les accueillir dans ${className(cid)}`, tag: 'cc-join', url: `${SITE}?panel=admin`,
+    }).catch((err) => { log('⚠ demandes :', why(err)); return 0; });
+    if (!reached) missed.add(cid);
+  }
+  return told.filter((uid) => before.includes(uid) || !missed.has(waiting.get(uid).class_id));
+}
+const waiting = new Map((await db.collection('users').where('status', '==', 'pending').get()).docs.map((d) => [d.id, d.data()]));
+
 if (beat && now.toMillis() - beat.toMillis() < 3 * 60e3) {
   // An older version of the PC server doesn't keep the member lists up to date: done here.
-  if (pc.get('members') !== true) await updateMembers(await activeUsers());
+  if (pc.get('members') !== true) await updateMembers(users = await activeUsers());
+  // The PC doesn't announce the join requests.
+  let pending = [];
+  if (waiting.size) { users ||= await activeUsers(); await loadAll(); pending = await announceRequests(waiting); }
   await runCleanup(db, log);
-  await stateRef.set({ last: now }, { merge: true });
-  console.log('Le serveur du PC est en marche : rien à faire ici.');
+  await stateRef.set({ last: now, pending }, { merge: true });
+  console.log('Le serveur du PC est en marche : rien d\'autre à faire ici.');
   process.exit(0);
 }
 // Since the last passage (at most one hour back, so a long pause doesn't flood everyone).
 const since = Timestamp.fromMillis(Math.max(state.last?.toMillis?.() || now.toMillis() - 6 * 60e3, now.toMillis() - 60 * 60e3));
 
-const users = await activeUsers();
+users = await activeUsers();
 await updateMembers(users);
-const tokens = new Map((await db.collection('push_tokens').get()).docs.map((d) => [d.id, { uid: d.get('uid'), token: d.get('token'), at: d.get('updated_at')?.seconds || 0, quiet: d.get('quiet') || null, digest: !!d.get('digest'), tz: d.get('tz') || 'Europe/Paris' }]));
-const classes = new Map((await db.collection('classes').get()).docs.map((d) => [d.id, d.data()]));
-const className = (cid) => classes.get(cid)?.name || 'ta classe';
-
-async function sendTokens(targets, data) {
-  if (!targets.length) return;
-  const res = await getMessaging().sendEach(targets.map(([, t]) => ({ token: t.token, data, webpush: { headers: { Urgency: 'high', TTL: String(24 * 3600) } } })));
-  const dead = res.responses.map((r, i) => (!r.success && DEAD_TOKEN.has(r.error?.code) ? targets[i][0] : null)).filter(Boolean);
-  await Promise.all(dead.map((id) => db.doc(`push_tokens/${id}`).delete().catch(() => {})));
-  sent.ok += res.successCount; sent.total += targets.length; sent.dead += dead.length;
-}
-const sendTo = (recipients, data) => sendTokens([...tokens].filter(([, t]) => recipients.has(t.uid) && tokenAllowed(t, users.get(t.uid)) && !inQuiet(t)), data);
+await loadAll();
 const inWindow = (q, field) => q.where(field, '>', since).where(field, '<=', now);
+
+const pending = await announceRequests(waiting);
 
 // ------------------------------------------------------------ new messages: one notification per channel (the latest message)
 for (const [channel, ch] of Object.entries(CHANNELS)) {
@@ -189,7 +223,7 @@ for (const t of tokens.values()) {
 const oldest = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10);
 for (const uid of Object.keys(digestSent)) if (digestSent[uid] < oldest) delete digestSent[uid];
 
-await stateRef.set({ last: now, digest: digestSent });
+await stateRef.set({ last: now, digest: digestSent, pending });
 await runCleanup(db, log);   // once a day, after the notifications
 console.log(`Passage terminé (notifications : ${sent.ok}/${sent.total}${sent.dead ? `, ${sent.dead} appareil(s) oublié(s)` : ''}).`);
 process.exit(0);

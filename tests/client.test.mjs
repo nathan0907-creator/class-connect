@@ -554,3 +554,158 @@ describe('bot de modération : les écrans (guard.js)', async () => {
     assert.equal(reported, 1);
   });
 });
+
+describe('arrivée d\'un élève invité', async () => {
+  const inv = await import('../public/js/invite.js');
+  const store = new Map();
+  const withStorage = async (run) => {
+    const before = globalThis.localStorage;
+    const history = globalThis.history;
+    const hash = location.hash;
+    globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+    globalThis.history = { replaceState: () => { location.hash = ''; } };
+    try { await run(); } finally { globalThis.localStorage = before; globalThis.history = history; location.hash = hash; store.clear(); }
+  };
+
+  test('le code est retrouvé dans tout ce qu\'un élève peut coller', () => {
+    for (const s of ['ABCD-EF23', ' abcd-ef23 ', 'abcdef23', 'ABCD - EF23', 'abcd ef23', 'http://localhost:5173/#rejoindre=ABCD-EF23',
+      'Rejoins la classe « TG3 » sur Class Connect (code : ABCD-EF23) : https://x.fr/class-connect/#rejoindre=ABCD-EF23', 'le code c\'est abcd-ef23 !']) {
+      assert.equal(inv.readCode(s), 'ABCD-EF23', s);
+    }
+    assert.equal(inv.readCode('abcde'), 'ABCD-E');
+    assert.equal(inv.readCode('ab'), 'AB');
+    assert.equal(inv.readCode(null), '');
+  });
+
+  test('lien d\'invitation : gardé deux jours sur l\'appareil, retiré de l\'adresse ; un lien coupé est signalé', () => withStorage(() => {
+    location.hash = '#rejoindre=abcd-ef23';
+    assert.deepEqual(inv.captureInvite(), { found: true, code: 'ABCD-EF23' });
+    assert.equal(location.hash, '');
+    assert.equal(inv.pendingInvite(), 'ABCD-EF23');
+    location.hash = '#rejoindre=ABCD-EF';
+    assert.deepEqual(inv.captureInvite(), { found: true, code: null });
+    assert.equal(inv.pendingInvite(), 'ABCD-EF23');   // the previous one is not lost
+    location.hash = '#1420';
+    assert.deepEqual(inv.captureInvite(), { found: false, code: null });
+    assert.equal(location.hash, '#1420');
+    assert.equal(inv.invitedNow(), true);
+    const [key] = store.keys();
+    store.set(key, JSON.stringify({ code: 'ABCD-EF23', at: Date.now() - 49 * 3600e3 }));
+    assert.equal(inv.pendingInvite(), null);
+    assert.equal(store.size, 0);   // too old: erased
+    store.set(key, JSON.stringify({ code: 'ABCD-EF23', at: Date.now() - 3600e3 }));
+    assert.equal(inv.pendingInvite(), 'ABCD-EF23');
+    assert.equal(inv.invitedNow(), false);   // kept from an earlier visit: filled in, never sent by itself
+    store.set(key, JSON.stringify({ code: '<b>', at: Date.now() }));
+    assert.equal(inv.pendingInvite(), null);
+    inv.clearInvite();
+    assert.equal(store.size, 0);
+  }));
+
+  test('seul un code inconnu est « faux » : réseau, quota ou refus gardent le code', () => {
+    assert.equal(inv.joinFailure(inv.unknownCode(), 'ABCD-EF23').wrong, true);
+    assert.ok(!/jamais I, O/.test(inv.joinFailure(inv.unknownCode(), 'ABCD-EF23').message));
+    assert.match(inv.joinFailure(inv.unknownCode(), 'ABCD-EF0O').message, /jamais I, O, 0 ni 1/);
+    for (const code of ['unavailable', 'resource-exhausted', 'permission-denied', 'deadline-exceeded', 'internal']) {
+      const r = inv.joinFailure(Object.assign(new Error('x'), { code }));
+      assert.equal(r.wrong, false, code);
+      assert.match(r.message, /Réessayer/);
+    }
+  });
+
+  test('les cases du code : vert, rouge, ou retour neutre ; l\'envoi part une seule fois par code', async () => {
+    const { codeTrain, sendWhenFull } = await import('../public/js/codetrain.js');
+    const input = h('input', { name: 'inviteCode' });
+    h('form', h('label', input));
+    const train = codeTrain(input);
+    const sent = [];
+    sendWhenFull(input, (code) => { sent.push(code); });
+    const type = (v) => { input.value = v; input.dispatchEvent(new window.Event('input')); };
+    type('abcd-ef2');
+    assert.deepEqual(sent, []);
+    type('abcd-ef23');
+    type('abcd-ef2');
+    type('abcd-ef23');
+    assert.deepEqual(sent, ['ABCD-EF23']);
+    type('https://x.fr/#rejoindre=GHJK-MN45');
+    assert.deepEqual(sent, ['ABCD-EF23', 'GHJK-MN45']);
+    const count = (cls) => input.parentElement.querySelectorAll(`.ct-box.${cls}`).length;
+    const finish = train.run();
+    assert.equal(count('grey'), 8);
+    assert.equal(input.disabled, true);
+    await finish(null);
+    assert.deepEqual([count('grey'), count('ok'), count('bad'), count('full')], [0, 0, 0, 8]);
+    assert.equal(input.disabled, false);
+    assert.equal(input.value, 'GHJK-MN45');
+    await train.run()(false);
+    assert.equal(count('bad'), 8);
+  });
+
+  test('fenêtre d\'invitation : le code en grand, et dans le message partagé', async () => {
+    const before = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
+    await inv.showInvite('ABCD-EF23', 'TG3', 'student', { created: true });
+    const root = document.querySelector('.modal-root');
+    assert.equal(root.querySelector('.invite-code').textContent, 'ABCD-EF23');
+    let shared = null;
+    const { navigator } = globalThis;
+    Object.defineProperty(globalThis, 'navigator', { value: { share: async (d) => { shared = d; } }, configurable: true });
+    try { await inv.shareInvite('ABCD-EF23', 'TG3', 'student'); } finally { Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true }); }
+    assert.match(shared.text, /code : ABCD-EF23/);
+    assert.match(shared.url, /#rejoindre=ABCD-EF23$/);
+    assert.match(inv.nudgeText('TG3', 'lea'), /« TG3 ».*pseudo : lea/);
+    root.replaceChildren();
+    globalThis.requestAnimationFrame = before;
+  });
+
+  test('pseudo refusé : la raison et un pseudo proche accepté', async () => {
+    const { pseudoProblem, suggestPseudo } = await import('../public/js/authflow.js');
+    assert.equal(pseudoProblem('lea_martin'), '');
+    assert.match(pseudoProblem('Léa'), /accent.*« Lea »/);
+    assert.match(pseudoProblem('Léa Martin'), /« Lea_Martin »/);
+    assert.match(pseudoProblem('ab'), /trop court/);
+    assert.match(pseudoProblem('a'.repeat(25)), /trop long/);
+    assert.match(pseudoProblem('é!'), /3 à 24/);
+    assert.equal(suggestPseudo('Cœur de Noël '), 'Coeur_de_Noel');
+  });
+
+  test('compte tout neuf : pas de « voici ce qui change »', async () => {
+    const { isNewcomer } = await import('../public/js/notice.js');
+    assert.equal(isNewcomer({ created_at: Date.now() - 120e3 }), true);
+    assert.equal(isNewcomer({ created_at: Date.now() - 3 * 864e5 }), false);
+    assert.equal(isNewcomer({}), false);
+    assert.equal(isNewcomer(null), false);
+  });
+});
+
+describe('Orbi', async () => {
+  const { findAnswer, inDistress } = await import('../public/js/mascot.js');
+  test('un élève en détresse reçoit toujours les numéros d\'aide, jamais une réponse sur l\'appli', () => {
+    for (const q of ['on m\'insulte tous les jours, je me sens seul', 'je suis harcelé en cours', 'je me fais harceler sur mon compte',
+      'bonjour, j\'ai besoin d\'aide je suis triste', 'au secours', 'je veux mourir', 'je me fais frapper', 'Je suis trop triste', 'on me menace', 'j’ai peur', 'aide moi',
+      'à l\'aide', 'à l\'aide !', 'aide moi stp', 'aidez moi svp', 'jai peur', 'g peur', 'peur de venir au collège', 'chui triste', 'je suis super triste', 'un peu triste',
+      'j\'ai mal', 'je suis malheureuse', 'je suis au plus mal', 'on se moque de moi en cours', 'ils se moquent de moi', 'personne ne me parle en cours', 'je me sens nul en cours',
+      'on me racket en cours', 'jveux plus aller en cours j\'ai la boule au ventre', 'on m\'a insulté', 'on m\'a frappé', 'ils m\'ont tapé', 'on m\'a violé', 'je ne veux plus vivre', 'mon ami veut mourir']) {
+      assert.match(findAnswer(q)?.text || '', /3018.*3114/, q);
+    }
+  });
+  test('les questions ordinaires gardent leur réponse', () => {
+    for (const q of ['mon animal est normal ?', 'aide pour mon mot de passe', 'j\'ai besoin d\'aide pour mon mot de passe', 'je vais mourir de rire', 'où est mon emploi du temps', 'je suis mal connecté', 'j\'ai mal compris le devoir', 'aide moi pour mon mot de passe', 'comment signaler un message']) {
+      assert.equal(inDistress(q), false, q);
+    }
+    assert.match(findAnswer('à quelle heure sont mes cours ?').text, /Agenda/);
+    assert.match(findAnswer('un petit bonjour').text, /Coucou/);
+    assert.equal(findAnswer('quel temps fait-il'), null);
+  });
+  test('la page Délégué n\'est proposée qu\'aux délégués', () => {
+    const tab = h('button.nav-item.delegate-only', { 'data-panel': 'admin' });
+    document.body.append(tab);
+    const student = findAnswer('comment inviter quelqu\'un ?');
+    assert.equal(student.go, undefined);
+    assert.match(student.text, /à un délégué/);
+    document.body.classList.add('is-delegate');
+    assert.equal(findAnswer('comment inviter quelqu\'un ?').go, 'admin');
+    document.body.classList.remove('is-delegate');
+    tab.remove();
+  });
+});

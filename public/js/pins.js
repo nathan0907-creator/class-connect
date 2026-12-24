@@ -28,9 +28,12 @@ export function loadPins(cid) {
 }
 export function forgetPins() { classId = null; pins = new Map(); ready = Promise.resolve(); }
 
+/** Members whose new key was just accepted here: every class key they miss is looked for once (keyring.js, shareNeeded). */
+export const rekeyed = new Set();
 /** This device accepts that member's current key from now on. */
 export function trustKey(m) {
   if (!m?.id || !m.public_key || pins.get(m.id) === m.public_key) return;
+  if (pins.has(m.id)) rekeyed.add(m.id);
   pins.set(m.id, m.public_key);
   if (classId) storePin(classId, m.id, m.public_key);
 }

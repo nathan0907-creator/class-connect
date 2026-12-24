@@ -209,8 +209,13 @@ async function anonymous(name, data) {
   const ref = doc(col(name));
   const batch = writeBatch(db);
   batch.set(ref, { ...(await seal(name, data, '')), created_at: serverTimestamp() });
-  batch.set(sub(state.cls.id, 'rate', state.me.id), { last: serverTimestamp() });
+  const rate = sub(state.cls.id, 'rate', state.me.id);
+  batch.set(rate, { last: serverTimestamp() });
   await batch.commit();
+  // Both documents carry the same instant: written again a little later, nothing ties this post to its author any more,
+  // even for someone who can read the whole database. (Best effort: not if the page is closed at once.)
+  const slow = Number(state.cls.slow) || 0;
+  if (slow <= 30) setTimeout(() => setDoc(rate, { last: serverTimestamp() }).then(() => emit('rate-used'), () => {}), (slow + 2 + Math.random() * 20) * 1000);
 }
 
 async function openIdeas() {
@@ -219,7 +224,7 @@ async function openIdeas() {
   const canRead = isDelegate() || isTeacher();
   modal({
     title: '💡 Boîte à idées', wide: true,
-    body: h('div.slot-form', h('p.hint', '100 % anonyme : ton nom n\'est enregistré nulle part. Seuls les délégués et les professeurs lisent la boîte.'),
+    body: h('div.slot-form', h('p.hint', 'Anonyme : ton nom n\'est pas enregistré avec l\'idée, et ni la classe, ni les délégués, ni les profs ne peuvent savoir qui l\'a écrite. Seuls les délégués et les professeurs lisent la boîte.'),
       text, h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: async () => {
         if (text.value.trim().length < 3) return toast('Écris ton idée', 'error');
         try { await anonymous('ideas', { text: text.value.trim() }); text.value = ''; toast('Idée déposée anonymement 💡', 'success'); if (canRead) draw(); } catch (err) { toastError(err); }

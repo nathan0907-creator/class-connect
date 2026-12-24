@@ -12,7 +12,7 @@ import { encryptJSON, decryptJSON } from './crypto.js';
 import { h, icon, avatar, toast, toastError, modal } from './ui.js';
 import { notify } from './notify.js';
 import { explicitFrame, moderationStatus } from './modbot.js';
-import { pairId, pairKeyFor, logCall, blockedWith, classmateList, isOnline } from './pm.js';
+import { pairId, pairKeyFor, logCall, blockedWith, classmateList, isOnline, NOT_YET } from './pm.js';
 
 const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const RING_MS = 40000;
@@ -276,6 +276,7 @@ export async function startCall(ids, video) {
   if (s) return toast('Tu es déjà en appel');
   if (!supported()) return toast('Ton navigateur ne permet pas les appels', 'error');
   if (!ids.length) return;
+  if (state.me.probation) return toast(NOT_YET, 'info', 7000);
   if (ids.length > MAX_IN_CALL - 1) return toast(`${MAX_IN_CALL} personnes au plus dans un appel`, 'error');
   for (const u of ids) {
     if (blockedWith(u)) return toast(`La conversation avec ${memberName(u)} est bloquée`, 'error');

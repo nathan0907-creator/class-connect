@@ -5,11 +5,14 @@ import { getDatabase } from 'firebase-admin/database';
 
 export const DATABASE_URL = 'https://class-connectv3-default-rtdb.europe-west1.firebasedatabase.app';
 
+/** The only class id format the database rules accept. Another one would make Firebase refuse the whole update, for every class. */
+const CLASS_ID = /^[A-Za-z0-9]{20}$/;
+
 /** Writes to apply ("members/class/uid" -> role, null = removed) to go from the stored list to the active members. */
 export function membersChanges(stored, users) {
   const changes = {};
   for (const [uid, u] of users) {
-    if (u.class_id && (u.status ?? 'active') === 'active' && stored?.[u.class_id]?.[uid] !== (u.role || 'student')) {
+    if (CLASS_ID.test(u.class_id || '') && (u.status ?? 'active') === 'active' && stored?.[u.class_id]?.[uid] !== (u.role || 'student')) {
       changes[`members/${u.class_id}/${uid}`] = u.role || 'student';
     }
   }
@@ -29,6 +32,41 @@ export function membersChanges(stored, users) {
  * it gets no notification any more. The device that closed them registers again right away.
  */
 export const tokenAllowed = (token, user) => !user?.sessions_after || (token.at || 0) >= user.sessions_after;
+
+/** Firebase refuses more than 500 notifications at once: sent in groups, a refused group never stops the others. */
+export async function sendAll(messages, send, size = 500) {
+  const responses = [];
+  for (let i = 0; i < messages.length; i += size) {
+    const part = messages.slice(i, i + size);
+    try { responses.push(...(await send(part)).responses); }
+    // Only a message, no code: a refused group says nothing about each device (a code could get them all forgotten).
+    catch (err) { responses.push(...part.map(() => ({ success: false, error: new Error(String(err?.code || err?.message || 'erreur')) }))); }
+  }
+  return { responses, successCount: responses.filter((r) => r.success).length };
+}
+
+/** Devices beyond the `max` most recent ones of a same person: [id, …] to forget (nobody has that many). */
+export function extraTokens(tokens, max = 10) {
+  const by = new Map();
+  for (const [id, t] of tokens) by.set(t.uid, [...(by.get(t.uid) || []), [id, t.at || 0]]);
+  return [...by.values()].flatMap((list) => list.sort((a, b) => b[1] - a[1]).slice(max).map(([id]) => id));
+}
+
+/**
+ * Join requests nobody was told about yet. `told` = ids already announced; returns the delegates to notify, by class
+ * (cid -> { delegates, count }), and the ids to remember (only those still waiting, so that the list stays short).
+ */
+export function newRequests(pending, users, told = []) {
+  const known = new Set(told);
+  const byClass = new Map();
+  for (const [uid, u] of pending) {
+    if (known.has(uid) || !CLASS_ID.test(u.class_id || '')) continue;
+    const row = byClass.get(u.class_id) || { count: 0, delegates: [...users].filter(([, x]) => x.class_id === u.class_id && x.role === 'delegate').map(([id]) => id) };
+    row.count++;
+    byClass.set(u.class_id, row);
+  }
+  return { byClass, told: [...pending.keys()] };
+}
 
 /** Brings the list up to date. `users` = Map of the active members (uid -> user document). Returns the number of changes. */
 export async function syncMembers(users, ms = 20_000) {

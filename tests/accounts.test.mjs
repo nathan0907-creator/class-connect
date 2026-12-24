@@ -71,7 +71,7 @@ async function newDevice() {
   opened.push(d);
   return d;
 }
-const { doc, getDoc, getDocs, setDoc, updateDoc, writeBatch, collection, query, where, serverTimestamp, terminate } = await import('firebase/firestore');
+const { doc, getDoc, getDocs, setDoc, updateDoc, writeBatch, collection, query, where, serverTimestamp, Timestamp, terminate } = await import('firebase/firestore');
 const { signInWithEmailAndPassword, updatePassword } = await import('firebase/auth');
 
 /** What main.js does once logged in: profile, class, members, pinned keys, class keys. */
@@ -364,3 +364,87 @@ test('mot de passe oublié, seule dans sa classe : une nouvelle clé de classe e
   assert.ok(key(back));
   await sameKey(back, await login(await newDevice(), 'lea@exemple.fr', 'pigeon-valise-orage'));
 });
+
+/** Someone new asks to join with a code (nobody approves them here). */
+async function ask(cid, name, code = 'AAAA-AAAA') {
+  const d = await newAccount(name, `${name}@exemple.fr`);
+  const uid = d.state.state.me.id;
+  const j = writeBatch(d.fb.db);
+  j.set(doc(d.fb.db, 'join_codes', uid), { code });
+  j.update(d.fb.userRef(uid), { class_id: cid, status: 'pending', role: 'student' });
+  await j.commit();
+  return d;
+}
+const status = async (d) => (await raw(`users/${d.fb.auth.currentUser.uid}`)).status.stringValue;
+const epochs = (d) => [...d.state.state.classKeys.keys()].sort();
+/** Clicks that button of the open window as soon as it shows. */
+async function press(re) {
+  for (let i = 0; i < 200; i++) {
+    const b = [...document.querySelectorAll('.modal-root button')].find((x) => re.test(x.textContent));
+    if (b) { b.click(); return; }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error('fenêtre absente');
+}
+
+test('entrée avec le code : plusieurs élèves d\'un coup, une seule nouvelle clé, pas les anciens messages avant validation', async () => {
+  const [lea, tom] = await newClass('tom');
+  const cid = lea.state.state.cls.id;
+  const [a, b] = [await ask(cid, 'ana'), await ask(cid, 'ben')];
+  await enter(lea);
+  await lea.members.autoAdmit();
+  for (const d of [a, b]) assert.equal(await status(d), 'active');
+  assert.equal(Number((await raw(`classes/${cid}`)).key_epoch.integerValue), 2);
+  await enter(a);
+  await sameKey(lea, a);
+  // everybody's app hands out missing keys: none of the older ones for someone not validated yet
+  await enter(tom); await share(tom);
+  await enter(lea); await share(lea);
+  await enter(a);
+  assert.deepEqual(epochs(a), [2]);
+  // validated: the whole history
+  await lea.members.validate(lea.state.state.members.get(a.state.state.me.id), document.createElement('button'));
+  await enter(a);
+  assert.deepEqual(epochs(a), [1, 2]);
+  await enter(b);
+  assert.deepEqual(epochs(b), [2]);
+});
+
+test('exclusion : la personne sort vraiment, son code ne marche plus, et plus personne n\'entre tout seul', async () => {
+  const [lea, tom] = await newClass('tom');
+  const cid = lea.state.state.cls.id;
+  await ask(cid, 'intrus');
+  await enter(lea);
+  await lea.members.autoAdmit();
+  await enter(lea);
+  const m = [...lea.state.state.members.values()].find((x) => x.username === 'intrus');
+  assert.equal(m.probation, true);
+  await updateDoc(lea.fb.classRef(cid), { auto_admit_after: Timestamp.fromMillis(Date.now() + 365 * 864e5) });
+  await enter(lea);
+  await Promise.all([lea.members.removeMember(m, true), press(/Exclure/)]);   // (refused before: the mark blocked it)
+  assert.equal((await raw(`users/${m.id}`)).status.stringValue, 'none');
+  await assert.rejects(ask(cid, 'intrus2'), /permission/i);
+  const code = (await raw(`classes/${cid}`)).invite_code.stringValue;
+  assert.notEqual(code, 'AAAA-AAAA');
+  // a longer pause chosen by the delegate is never shortened by an exclusion
+  assert.ok(Date.parse((await raw(`classes/${cid}`)).auto_admit_after.timestampValue) > Date.now() + 300 * 864e5);
+  const back = await ask(cid, 'intrus3', code);
+  await enter(lea);
+  await lea.members.autoAdmit();
+  assert.equal(await status(back), 'pending');
+  await enter(tom); await share(tom);
+  await enter(tom);
+  await sameKey(lea, tom);
+});
+
+test('un membre à qui il manque la clé actuelle reçoit aussi toutes les anciennes', async () => {
+  const [lea, tom, nina] = await newClass('tom', 'nina');
+  await lea.keyring.rotateKey();
+  const uid = tom.state.state.me.id;
+  const { deleteDoc } = await import('firebase/firestore');
+  for (const s of (await getDocs(query(tom.fb.sub(lea.state.state.cls.id, 'shares'), where('user_id', '==', uid)))).docs) await deleteDoc(s.ref);
+  await enter(nina); await share(nina);
+  const again = await login(await newDevice(), 'tom@exemple.fr', PW);
+  assert.deepEqual(epochs(again), [1, 2]);
+});
+

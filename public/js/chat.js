@@ -256,6 +256,7 @@ function updateComposerLock() {
     : `Message chiffré — ${CHANNELS[channel].label}…`;
 }
 let lastSent = 0;
+on('rate-used', () => { lastSent = Date.now(); });   // (orga.js: the slow mode's countdown stays true)
 
 function openChannel(ch) {
   stopChat();
@@ -376,7 +377,7 @@ function flags(row) {
 
 function onRemoved(id) {
   const el = list.querySelector(`[data-id="${id}"]`);
-  if (el) { el.classList.add('removing'); setTimeout(() => { el.remove(); regroup(); }, 350); }
+  if (el) { emit('mascot:gone', { rect: el.querySelector('.bubble')?.getBoundingClientRect() }); el.classList.add('removing'); setTimeout(() => { el.remove(); regroup(); }, 350); }
 }
 
 async function loadOlder() {
@@ -1026,7 +1027,7 @@ export async function postTo(ch, payload, extra = {}, { checked = false } = {}) 
   // The rate document lets the security rules enforce one message per second (anti-spam).
   const batch = writeBatch(db);
   batch.set(ref, { user_id: state.me.id, epoch, iv: enc.iv, ciphertext: enc.ciphertext, pinned: false, created_at: serverTimestamp(), ...extra });
-  batch.set(sub(state.cls.id, 'rate', state.me.id), { last: serverTimestamp() });
+  batch.set(sub(state.cls.id, 'rate', state.me.id), { last: serverTimestamp(), id: `${ch}/${ref.id}` });
   try {
     await batch.commit();
   } catch (err) {

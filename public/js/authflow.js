@@ -26,6 +26,17 @@ const USERNAME_RE = /^[A-Za-z0-9_.-]{3,24}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const COLORS = ['#7c5cff', '#00d4ff', '#ff4fd8', '#ffb547', '#3dffa8', '#ff6b6b', '#5b8cff', '#c77dff'];
 
+/** « Léa Martin » → « Lea_Martin »: the closest pseudo the server accepts. */
+export const suggestPseudo = (raw) => String(raw).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/œ/gi, 'oe').replace(/æ/gi, 'ae')
+  .trim().replace(/\s+/g, '_').replace(/[^\w.-]/g, '').slice(0, 24);
+/** Why a pseudo is refused, in words a pupil understands ('' when it is fine). */
+export function pseudoProblem(raw) {
+  if (USERNAME_RE.test(raw)) return '';
+  if (/^[\w.-]*$/.test(raw)) return raw.length < 3 ? 'Pseudo trop court : il faut au moins 3 caractères.' : 'Pseudo trop long : 24 caractères maximum.';
+  const s = suggestPseudo(raw);
+  return `Pas d'accent, d'espace ni de symbole dans le pseudo${USERNAME_RE.test(s) ? ` : essaie « ${s} »` : ' (3 à 24 caractères)'}`;
+}
+
 // ------------------------------------------------------------ stage: the little status line at the top of the card
 // (a padlock when idle, a spinner while the server answers, a tick when it worked). Each style draws it its own way.
 export class Stage {
@@ -84,12 +95,13 @@ async function lookup(identifier) {
     // a button to create an account instead.
     return { mode: 'login', authEmail: email, label: identifier, maybeNew: true };
   }
-  if (!USERNAME_RE.test(identifier)) throw new Error('Pseudo : 3 à 24 caractères (lettres, chiffres, _ . -)');
+  const problem = pseudoProblem(identifier);
+  if (problem) throw new Error(problem);
   const snap = await getDoc(doc(db, 'usernames', identifier.toLowerCase()));
   if (!snap.exists()) return { mode: 'register', username: identifier, label: identifier };
   // Accounts with a real e-mail don't publish it next to their pseudo (anyone could read it): they log in with it.
   const authEmail = snap.get('email');
-  if (!authEmail) throw new Error('Ce compte se connecte avec son adresse e-mail : tape-la à la place du pseudo.');
+  if (!authEmail) throw new Error('Ce pseudo est déjà pris. Nouveau ici ? Choisis-en un autre (ex. lea_m2). C\'est ton compte ? Connecte-toi avec ton adresse e-mail.');
   return { mode: 'login', authEmail, label: identifier };
 }
 
@@ -186,11 +198,13 @@ export function initAuthFlow({ onSuccess }) {
   let shownAt = Date.now();
   let failures = 0;
   let lockedUntil = 0;
+  const PASS_STEPS = ['login-pass', 'reg-pass'];
+  let stepHash = '';
 
   const error = (msg) => {
     infoEl.textContent = '';
     errorEl.textContent = msg || '';
-    if (msg) { errorEl.classList.remove('shake'); void errorEl.offsetWidth; errorEl.classList.add('shake'); }
+    if (msg) { errorEl.classList.remove('shake'); void errorEl.offsetWidth; errorEl.classList.add('shake'); errorEl.scrollIntoView?.({ block: 'nearest' }); }
   };
   const info = (msg) => { errorEl.textContent = ''; infoEl.textContent = msg || ''; };
   const lock = (on) => card.classList.toggle('locked', on);
@@ -202,9 +216,26 @@ export function initAuthFlow({ onSuccess }) {
     }
     current = name;
     shownAt = Date.now();
+    // The phone's Back button returns to the first step instead of leaving the site (what was typed is kept).
+    if (PASS_STEPS.includes(name)) {
+      if (history.state?.step) history.replaceState({ step: name }, ''); else history.pushState({ step: name }, '');
+      stepHash = location.hash;
+    }
     const focus = forms[name].querySelector('input:not([type=hidden]):not(.sr-only):not([tabindex="-1"])');
     if (focus) setTimeout(() => focus.focus(), 250);
   }
+
+  /** Forgets the history entry added for a password step, once that step is over. */
+  const leaveStep = () => { if (history.state?.step) history.back(); };
+  window.addEventListener('popstate', (e) => {
+    // Another step's entry, or a link inside the page (« Aller au contenu », an invitation): not the Back button.
+    if (e.state?.step || location.hash !== stepHash) return;
+    if (!PASS_STEPS.includes(current) || card.classList.contains('locked')) return;
+    error('');
+    info('');
+    stage.reset();
+    go('id', { back: true });
+  });
 
   const botLike = (form) => form.elements.website?.value || Date.now() - shownAt < 800;
 
@@ -220,6 +251,10 @@ export function initAuthFlow({ onSuccess }) {
     const pass = forms['login-pass'];
     $('[data-hello]', pass).textContent = ctx.maybeNew ? 'Bonjour,' : 'Content de te revoir,';
     $('[data-new-account]', pass).hidden = !ctx.maybeNew;
+    // A pseudo that exists may simply be taken: say it to newcomers.
+    const pseudo = !ctx.maybeNew && !ctx.label.includes('@');
+    $('[data-hint="taken"]', pass).hidden = !pseudo;
+    $('[data-hint="other"]', pass).hidden = pseudo;
   }
   $('[data-new-account]', card).addEventListener('click', () => {
     if (card.classList.contains('locked') || !ctx.maybeNew) return;
@@ -274,6 +309,7 @@ export function initAuthFlow({ onSuccess }) {
     info('');
     lock(true);
     go('id', { back: true });
+    leaveStep();
     forms.id.elements.identifier.classList.add('reappear');
     await stage.backToPad();
     forms.id.elements.identifier.classList.remove('reappear');
@@ -306,6 +342,7 @@ export function initAuthFlow({ onSuccess }) {
       await stage.touchdown(success);
       state.authFlowBusy = false;
       lock(false);
+      leaveStep();
       await onSuccess(r.v);
       return true;
     }
@@ -363,7 +400,8 @@ export function initAuthFlow({ onSuccess }) {
     let birthday = '';
     try { birthday = bday.value(); } catch (err) { return error(err.message); }
     const username = ctx.username || f.pseudo.value.trim();
-    if (!USERNAME_RE.test(username)) return error('Pseudo : 3 à 24 caractères (lettres, chiffres, _ . -)');
+    const problem = pseudoProblem(username);
+    if (problem) return error(problem);
     // 🤖 The pseudo is permanent and shown to the whole class as @pseudo: no insult, even a mild one.
     if (badWord(username)) return error('🤖 Ce pseudo contient un mot vulgaire ou blessant. Il sera visible par toute la classe et ne pourra plus être changé : choisis-en un autre 🙂');
     if (f.password.value !== f.confirm.value) {
@@ -385,6 +423,13 @@ export function initAuthFlow({ onSuccess }) {
       descending: 'Création du compte…', success: 'Compte créé !', busyText: 'Création du compte…', step: 'reg-pass',
       onError: (err) => {
         if (err.code !== 'auth/email-already-in-use') return false;
+        // Without an e-mail, the address already in use is the pseudo's own: someone took it a moment ago.
+        if (!email) {
+          go('id', { back: true });
+          leaveStep();
+          error(`Le pseudo « ${username} » vient d'être pris : choisis-en un autre.`);
+          return true;
+        }
         toLogin(email.toLowerCase(), email, 'Un compte existe déjà avec cette adresse : entre ton mot de passe pour te connecter.');
         return true;
       },
@@ -466,7 +511,8 @@ export function initAuthFlow({ onSuccess }) {
   });
 
   return {
-    reset() { stage.reset(); go('id'); error(''); info(''); ctx = {}; showQuick(); },
+    /** Back to the first step; `message` says why (the account couldn't be opened…). */
+    reset(message = '') { lock(false); stage.reset(); go('id'); info(''); error(message); ctx = {}; showQuick(); },
     get busy() { return current === 'busy'; },
   };
 }

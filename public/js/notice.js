@@ -15,6 +15,9 @@ export const noticeItems = (n) => (Array.isArray(n?.items) ? n.items : []).slice
   .filter((i) => i && typeof i.title === 'string' && i.title)
   .map((i) => ({ icon: cut(i.icon, 8), title: cut(i.title, 80), text: cut(i.text, 320) }));
 
+/** Account created less than a day ago. */
+export const isNewcomer = (me, now = Date.now()) => !!me && now - (me.created_at || 0) < 864e5;
+
 async function check() {
   if (shown) return;
   let st = null;
@@ -24,6 +27,8 @@ async function check() {
   if (!n?.id || !(n.message || items.length)) return;
   try { if (localStorage.getItem(SEEN) === String(n.id)) return; } catch { /* private mode: shown each visit */ }
   if (shown) return;
+  // A brand new account has never seen the old version: « what changes » means nothing to its owner.
+  if (isNewcomer(state.me)) { try { localStorage.setItem(SEEN, String(n.id)); } catch { /* ignore */ } return; }
   shown = true;
   await welcomeVideoDone();
   await popupTurn(1);

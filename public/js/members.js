@@ -1,4 +1,4 @@
-import { doc, collection, getDoc, getDocs, query, where, updateDoc, writeBatch, deleteDoc, deleteField } from 'firebase/firestore';
+import { doc, collection, getDoc, getDocs, query, where, updateDoc, writeBatch, deleteDoc, deleteField, Timestamp } from 'firebase/firestore';
 import { reauthenticateWithCredential, EmailAuthProvider, deleteUser } from 'firebase/auth';
 import { auth, db, sub, classRef, userRef, saltEmail, isSynthetic } from './fb.js';
 import { state, on, emit, isDelegate, isTeacher, MAX_DELEGATES, wipeLocalDrafts } from './state.js';
@@ -7,7 +7,7 @@ import { forgetPasskey } from './passkey.js';
 import { stopDevice } from './security.js';
 import { fingerprint, deriveAuthKey, clearKeys } from './crypto.js';
 import { sharesFor, shareRefFor, writeShares, SHARES_PER_BATCH, rotateKey } from './keyring.js';
-import { pinned, keyChanged, changedKeys, trustKey, vouchDoc, vouchRef, confirmKey } from './pins.js';
+import { loadPins, pinned, keyChanged, changedKeys, trustKey, vouchDoc, vouchRef, confirmKey, rekeyed } from './pins.js';
 import { reportsCard, openReportsCount } from './moderation.js';
 import { showInvite, shareInvite } from './invite.js';
 import { adminCards, muteButton, actingButton, log } from './admin.js';
@@ -20,13 +20,13 @@ export function initMembers() {
   $$('[data-action="leave"]').forEach((b) => b.addEventListener('click', leave));
   $$('[data-action="delete-account"]').forEach((b) => b.addEventListener('click', deleteAccount));
   $$('[data-action="export-data"]').forEach((b) => b.addEventListener('click', exportMyData));
-  on('members', () => { renderMembers(); renderAdmin(); autoAdmit(); announceArrivals(); });
+  on('members', () => { renderMembers(); renderAdmin(); queueAdmit(); announceArrivals(); });
   on('profiles', () => { renderMembers(); renderAdmin(); });
   $$('[data-action="edit-profile"]').forEach((b) => b.addEventListener('click', openProfileEditor));
   on('presence', renderMembers);
   on('pins', () => { renderMembers(); renderAdmin(); });
   on('check-key', (id) => { const m = state.members.get(id); if (m) showFingerprint(m); });
-  on('keys', renderAdmin);
+  on('keys', () => { renderAdmin(); queueAdmit(); });   // (the class key arrives after the members when the app opens)
   on('reports', () => { renderAdmin(); renderMembers(); });
 }
 
@@ -61,7 +61,7 @@ async function leaveBatch(withPet) {
     eraseProfileOps(batch, state.cls.id, state.me.id);
     if (withPet) pet = erasePetOps(batch, state.cls.id, state.me.id);
   }
-  batch.update(userRef(state.me.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null, invite_code: null });
+  batch.update(userRef(state.me.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null, invite_code: null, probation: deleteField() });
   return { batch, pet };
 }
 /** Leaving must always work: if the companion's part is refused (a stale copy of the document…), without it. */
@@ -279,25 +279,32 @@ function teacherCode() {
   return secret.code;
 }
 
+/** Replaces an invite code: the old one stops working. `extra`: other class fields written at the same time. */
+async function newCode(role, extra = {}) {
+  const old = role === 'teacher' ? secret.code : state.cls.invite_code;
+  const code = inviteCode();
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'invites', code), { class_id: state.cls.id, role });
+  if (role === 'teacher') {
+    batch.set(sub(state.cls.id, 'secrets', 'codes'), { teacher_code: code });
+    if (state.cls.teacher_code) batch.update(classRef(state.cls.id), { teacher_code: deleteField() });
+  } else {
+    batch.update(classRef(state.cls.id), { invite_code: code, ...extra });
+  }
+  await batch.commit();
+  if (role === 'teacher') { secret.code = code; delete state.cls.teacher_code; } else state.cls.invite_code = code;
+  // Tidying only: the rules accept nothing but the current code.
+  if (old) await deleteDoc(doc(db, 'invites', old)).catch(() => {});
+  return code;
+}
+
 function codeBlock(title, field, role, hint) {
   const current = role === 'teacher' ? teacherCode() : state.cls[field];
   const codeEl = h(`div.invite-code${role === 'teacher' ? '.teacher' : ''}`, current || '— — — —');
   const regenerate = async () => {
-    if (current && !(await confirmDialog('Nouveau code ?', 'L\'ancien code ne fonctionnera plus.', { danger: false }))) return;
+    if (current && !(await confirmDialog('Nouveau code ?', 'L\'ancien code, l\'ancien lien et l\'ancien QR code ne fonctionneront plus.', { danger: false }))) return;
     try {
-      const code = inviteCode();
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'invites', code), { class_id: state.cls.id, role });
-      if (role === 'teacher') {
-        batch.set(sub(state.cls.id, 'secrets', 'codes'), { teacher_code: code });
-        if (state.cls.teacher_code) batch.update(classRef(state.cls.id), { teacher_code: deleteField() });
-      } else {
-        batch.update(classRef(state.cls.id), { [field]: code });
-      }
-      if (current) batch.delete(doc(db, 'invites', current));
-      await batch.commit();
-      if (role === 'teacher') { secret.code = code; delete state.cls.teacher_code; } else state.cls[field] = code;
-      codeEl.textContent = code;
+      codeEl.textContent = await newCode(role);
       renderAdmin();
     } catch (err) { toastError(err); }
   };
@@ -313,6 +320,23 @@ function codeBlock(title, field, role, hint) {
       h(`button.btn.btn-sm.${current ? 'btn-ghost' : 'btn-primary'}`, { onclick: regenerate }, h('span', current ? 'Régénérer' : 'Créer le code'))));
 }
 
+/** « Entrée automatique » on / off (off = every request waits for a delegate). */
+function admitSwitch() {
+  const paused = admitPaused();
+  const until = paused && state.cls.auto_admit_after < Date.now() + 60 * 864e5
+    ? ` jusqu'au ${new Date(state.cls.auto_admit_after).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}` : '';
+  return h('div.btn-row',
+    h('p.muted.small', paused ? `✋ Entrée automatique en pause${until} : tu acceptes toi-même chaque élève.` : '⚡ Entrée automatique des élèves : activée.'),
+    h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: async (e) => {
+      const btn = e.currentTarget;
+      busy(btn, true);
+      try {
+        await updateDoc(classRef(state.cls.id), { auto_admit_after: paused ? null : Timestamp.fromMillis(Date.now() + 365 * 864e5) });
+        toast(paused ? 'Les élèves entrent de nouveau directement avec le code ⚡' : 'Tu acceptes maintenant chaque élève toi-même ✋', 'success');
+      } catch (err) { toastError(err); } finally { busy(btn, false); }
+    } }, h('span', paused ? 'Réactiver' : 'Mettre en pause')));
+}
+
 function renderAdmin() {
   const root = $('#panel-admin .admin-grid');
   const pend = pending();
@@ -322,7 +346,8 @@ function renderAdmin() {
 
   const invite = h('div.admin-card.card.tilt.span-2',
     h('h3', icon('rocket'), ' Invitations'),
-    h('p.muted', 'Un élève qui entre avec le code est admis tout de suite et toute la classe est prévenue, mais il ne lit les anciens messages qu\'après ta validation. Les professeurs attendent ton accord : vérifie leur identité en vrai.'),
+    h('p.muted', 'Un élève qui entre avec le code est admis dès qu\'un délégué a l\'appli ouverte, et toute la classe est prévenue. Avant ta validation, il ne lit pas les anciens messages et ne peut ni écrire en privé ni appeler en premier. Les professeurs attendent toujours ton accord : vérifie leur identité en vrai.'),
+    admitSwitch(),
     h('div.invite-grid',
       codeBlock('Code élèves', 'invite_code', 'student', 'À partager avec tes camarades.'),
       codeBlock('Code professeurs', 'teacher_code', 'teacher', 'À donner uniquement aux professeurs : ils accéderont à la salle des profs et au canal Profs & élèves.')));
@@ -433,7 +458,7 @@ export async function approve(m, btn) {
   } catch (err) { toastError(err); busy(btn, false); }
 }
 
-async function removeMember(m, wasActive) {
+export async function removeMember(m, wasActive) {
   const ok = wasActive
     ? await confirmDialog(`Exclure ${m.display_name} ?`, 'Il perdra immédiatement l\'accès. La clé de chiffrement sera renouvelée pour qu\'il ne puisse plus lire les nouveaux messages.', { label: 'Exclure' })
     : await confirmDialog('Refuser la demande ?', `${m.display_name} ne rejoindra pas la classe.`);
@@ -446,15 +471,31 @@ async function removeMember(m, wasActive) {
       batch.delete(vouchRef(m.id));
       eraseProfileOps(batch, state.cls.id, m.id);
     }
-    batch.update(userRef(m.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null });
+    batch.update(userRef(m.id), { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null, probation: deleteField() });
     await batch.commit();
     if (wasActive) {
       log('kick', m.id);
+      const closed = await closeDoor(m).then(() => true, (err) => { console.warn('Nouveau code', err); return false; });
       const left = await rotateKey();
-      toast(`${m.display_name} a été exclu, clé renouvelée 🔐${leftOut(left)}`, 'success');
+      toast(closed ? `${m.display_name} a été exclu·e 🔐 Le code d'invitation a changé et, pendant au moins 7 jours, tu acceptes toi-même chaque arrivée.${leftOut(left)}`
+        : `${m.display_name} a été exclu·e, mais le code d'invitation n'a pas pu être changé : touche « Régénérer » dans Invitations.${leftOut(left)}`, closed ? 'success' : 'error', 10000);
     }
   } catch (err) { toastError(err); }
 }
+
+/**
+ * After an exclusion: new invite code (every member knew the old one) and no automatic admission for a week, so that the
+ * same person can't come straight back with another pseudo. The teachers' code changes too if they could know it.
+ */
+async function closeDoor(m) {
+  await newCode('student', { auto_admit_after: Timestamp.fromMillis(Math.max(state.cls.auto_admit_after || 0, Date.now() + PAUSE_DAYS * 864e5)) });
+  if (['teacher', 'delegate', 'deputy'].includes(m.role)) {
+    const known = (await getDoc(sub(state.cls.id, 'secrets', 'codes'))).data()?.teacher_code;
+    if (known) { secret.cid = state.cls.id; secret.code = known; await newCode('teacher'); }
+  }
+}
+const PAUSE_DAYS = 7;
+const admitPaused = () => (state.cls?.auto_admit_after || 0) > Date.now();
 
 const ROLE_INFO = {
   student: ['Élève', 'redeviendra simple élève.'],
@@ -508,21 +549,45 @@ async function togglePrincipal(m) {
  * A student who joined with the class code is let in right away by the first delegate's app that sees the request:
  * the class key is renewed first, and the newcomer only gets the new one, so the messages sent before stay unreadable
  * for them until a delegate validates them (validate). Teachers, and members coming back with a new key (password
- * reset), still wait for a delegate's decision.
+ * reset), still wait for a delegate's decision; so does everybody while automatic admission is paused.
+ * One run at a time, and one new key for all the people waiting (a whole class scanning the QR code together).
  */
 const admitting = new Set();
-async function autoAdmit() {
-  if (!isDelegate() || !state.cls || !state.classKeys.has(state.cls.key_epoch)) return;
-  for (const m of pending()) {
-    if (m.role !== 'student' || pinned(m.id) || admitting.has(m.id)) continue;
-    admitting.add(m.id);
-    // two delegates online: the one whose turn comes first does it, the other sees the member already active
-    await new Promise((r) => setTimeout(r, 500 + Math.random() * 2500));
+const tries = new Map();
+let admitQueue = Promise.resolve();
+const queueAdmit = () => { admitQueue = admitQueue.then(autoAdmit).catch((err) => console.warn('Admission automatique', err)); };
+export async function autoAdmit() {
+  const cid = state.cls?.id;
+  const ready = () => isDelegate() && state.cls?.id === cid && !admitPaused() && state.classKeys.has(state.cls.key_epoch);
+  const waiting = () => pending().filter((m) => m.role === 'student' && !pinned(m.id) && !admitting.has(m.id));
+  if (!ready() || !waiting().length) return;
+  await loadPins(cid);
+  // two delegates online: the one whose turn comes first does it, the other sees the member already active
+  await new Promise((r) => setTimeout(r, 500 + Math.random() * 2500));
+  if (!ready()) return;
+  const batchOf = waiting().slice(0, 40);
+  batchOf.forEach((m) => admitting.add(m.id));
+  const again = (m) => {
+    const n = (tries.get(m.id) || 0) + 1;
+    tries.set(m.id, n);
+    if (n < 3) setTimeout(() => { admitting.delete(m.id); queueAdmit(); }, 4000);
+  };
+  const newcomers = [];
+  for (const m of batchOf) {
     try {
       const fresh = plainDoc(await getDoc(userRef(m.id)));
-      if (fresh?.status !== 'pending' || fresh.class_id !== state.cls.id || fresh.role !== 'student') continue;
-      await rotateKey();
-      const epoch = state.cls.key_epoch;
+      if (fresh?.status !== 'pending' || fresh.class_id !== cid || fresh.role !== 'student') { admitting.delete(m.id); continue; }
+      // Counters in this class: not a newcomer, but someone back with a new key (the rules refuse them here too).
+      if ((await getDoc(sub(cid, 'stats', m.id))).exists()) continue;
+      newcomers.push(fresh);
+    } catch (err) { console.warn('Admission automatique', err); again(m); }
+  }
+  if (!newcomers.length) return;
+  try { await rotateKey(); } catch (err) { console.warn('Admission automatique', err); newcomers.forEach(again); return; }
+  const epoch = state.cls.key_epoch;
+  for (const fresh of newcomers) {
+    const m = fresh;
+    try {
       const share = (await sharesFor(m.id, fresh.public_key)).find((s) => s.epoch === epoch);
       const batch = writeBatch(db);
       batch.update(userRef(m.id), { status: 'active', invite_code: deleteField(), probation: true });
@@ -530,19 +595,24 @@ async function autoAdmit() {
       await batch.commit();
       trustKey(fresh);
       log('admit', m.id);
-    } catch (err) { console.warn('Admission automatique', err); }   // no retry before the next visit: each try renews the key
+      admitting.delete(m.id);   // someone who leaves and asks again later is handled again
+    } catch (err) { console.warn('Admission automatique', err); again(m); }   // 3 tries at most: each one renews the key
   }
 }
 const plainDoc = (snap) => (snap.exists() ? { id: snap.id, ...snap.data() } : null);
 
 /** Validation of a member admitted with the code: the keys of the older messages, then the "probation" mark goes. */
-async function validate(m, btn) {
+export async function validate(m, btn) {
   busy(btn, true);
   try {
+    // The mark goes first: the rules refuse the older keys as long as it is there. If this is cut half-way, the next
+    // check of the missing keys finishes the job (keyring.js, shareNeeded).
+    rekeyed.add(m.id);
+    try { localStorage.removeItem(`cc-shares-checked-${state.cls.id}`); } catch { /* ignore */ }
+    await updateDoc(userRef(m.id), { probation: deleteField() });
     const have = new Set((await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', m.id)))).docs.map((d) => d.data().epoch));
     const shares = (await sharesFor(m.id, m.public_key)).filter((s) => !have.has(s.epoch));
     await writeShares(shares);
-    await updateDoc(userRef(m.id), { probation: deleteField() });
     toast(`${m.display_name} est validé : il peut lire tout l'historique ✅`, 'success');
   } catch (err) { toastError(err); busy(btn, false); }
 }
@@ -550,12 +620,14 @@ async function validate(m, btn) {
 /** Everybody is told when someone arrives (also the ones who were away: shown at their next visit). */
 function announceArrivals() {
   if (!state.cls || !state.me || state.me.status !== 'active') return;
-  const key = `cc-arrivals-${state.cls.id}`;
+  if (!state.members.has(state.me.id)) return;   // the list hasn't arrived yet: an empty one would make everybody « new »
+  const key = `cc-arrivals2-${state.cls.id}`;
   let seen;
   try { seen = JSON.parse(localStorage.getItem(key) || 'null'); } catch { seen = null; }
   const now = active().map((m) => m.id);
   if (!seen) { try { localStorage.setItem(key, JSON.stringify(now)); } catch { /* ignore */ } return; }   // first visit: no flood
   const fresh = active().filter((m) => !seen.includes(m.id) && m.id !== state.me.id);
+  if (fresh.length) emit('mascot:welcome', { name: fresh[0].display_name });
   for (const m of fresh) {
     toast(m.probation ? `👋 ${m.display_name} vient de rejoindre la classe (pas encore validé·e par un délégué)` : `👋 ${m.display_name} a rejoint la classe`, 'info', 9000);
   }

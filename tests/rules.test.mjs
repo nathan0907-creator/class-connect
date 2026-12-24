@@ -1620,6 +1620,179 @@ describe('Correctifs de sécurité (décembre 2026)', () => {
   test('suppression du compte : l\'anti-spam « Écrire au créateur » s\'efface', async () => {
     await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'feedback_rate', 'alice'), { last: Timestamp.now() }));
     await assertFails(deleteDoc(doc(as('bob'), 'feedback_rate', 'alice')));
-    await assertSucceeds(deleteDoc(doc(as('alice'), 'feedback_rate', 'alice')));
+    // seulement avec le compte : l'effacer à part remettrait la minute d'attente à zéro
+    await assertFails(deleteDoc(doc(as('alice'), 'feedback_rate', 'alice')));
+    await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'users', 'alice'), { class_id: null, status: 'none' }));
+    const db = as('alice');
+    const b = writeBatch(db);
+    b.delete(doc(db, 'feedback_rate', 'alice'));
+    b.delete(doc(db, 'users', 'alice'));
+    await assertSucceeds(b.commit());
+  });
+});
+
+// =====================================================================================================
+describe('Deuxième audit (décembre 2026)', () => {
+  const user = (db, uid) => doc(db, 'users', uid);
+  const raw = (fn) => env.withSecurityRulesDisabled((ctx) => fn(ctx.firestore()));
+  const out = { class_id: null, status: 'none', role: 'student', trusted: false, principal: false, muted_until: null, acting_until: null };
+  const onProbation = (uid, extra = {}) => raw((db) => updateDoc(user(db, uid), { status: 'active', probation: true, ...extra }));
+  const share = (to, epoch) => ({ epoch, user_id: to, from_user_id: 'dele', from_public_key: PK, to_public_key: PK, iv: 'I'.repeat(16), wrapped: 'W'.repeat(40) });
+
+  test('un nouveau pas encore validé ne reçoit que la clé actuelle, jamais celles des anciens messages', async () => {
+    await onProbation('pend');
+    await raw(async (db) => {
+      await updateDoc(c(db, C1), { key_epoch: 2 });
+      for (const e of [1, 2]) await setDoc(c(db, C1, 'shares', `${e}_dele`), share('dele', e));
+    });
+    await assertFails(setDoc(c(as('dele'), C1, 'shares', '1_pend'), share('pend', 1)));
+    await assertSucceeds(setDoc(c(as('dele'), C1, 'shares', '2_pend'), share('pend', 2)));
+    // validé : l'historique suit
+    await assertSucceeds(updateDoc(user(as('dele'), 'pend'), { probation: deleteField() }));
+    await assertSucceeds(setDoc(c(as('dele'), C1, 'shares', '1_pend'), share('pend', 1)));
+  });
+
+  test('un nouveau pas encore validé peut être exclu, refusé, ou partir de lui-même', async () => {
+    await onProbation('pend');
+    await assertFails(updateDoc(user(as('dele'), 'pend'), out));   // la marque ne suit pas dans une autre classe
+    await assertSucceeds(updateDoc(user(as('dele'), 'pend'), { ...out, probation: deleteField() }));
+    await raw((db) => updateDoc(user(db, 'pend'), { class_id: C1, status: 'active', probation: true }));
+    await assertSucceeds(updateDoc(user(as('pend'), 'pend'), { ...out, invite_code: null, probation: deleteField() }));
+  });
+
+  test('exclusion : nouveau code et pause des entrées automatiques, seul l\'accord d\'un délégué compte alors', async () => {
+    const db = as('dele');
+    const b = writeBatch(db);
+    b.set(doc(db, 'invites', 'NEWC-ODE2'), { class_id: C1, role: 'student' });
+    b.update(c(db, C1), { invite_code: 'NEWC-ODE2', auto_admit_after: Timestamp.fromMillis(Date.now() + 7 * 864e5) });
+    await assertSucceeds(b.commit());
+    // l'ancien code n'ouvre plus rien, même si son document existe encore
+    const join = (code, extra = {}) => updateDoc(user(as('newbie'), 'newbie'), { class_id: C1, status: 'pending', role: 'student', invite_code: code, ...extra });
+    await assertFails(join('AAAA-AAAA'));
+    await assertSucceeds(join('NEWC-ODE2'));
+    await assertFails(updateDoc(user(db, 'newbie'), { status: 'active', invite_code: deleteField(), probation: true }));
+    await assertSucceeds(updateDoc(user(db, 'newbie'), { status: 'active', invite_code: deleteField() }));
+    // reprise
+    await assertSucceeds(updateDoc(c(db, C1), { auto_admit_after: null }));
+    await assertSucceeds(updateDoc(user(db, 'pend'), { status: 'active', probation: true }));
+  });
+  test('seul un délégué met les entrées en pause, et jamais sans limite', async () => {
+    const at = (days) => ({ auto_admit_after: Timestamp.fromMillis(Date.now() + days * 864e5) });
+    for (const u of ['alice', 'depu', 'prof', 'eve']) await assertFails(updateDoc(c(as(u), C1), at(7)));
+    await assertFails(updateDoc(c(as('dele'), C1), at(500)));
+    await assertFails(updateDoc(c(as('dele'), C1), { auto_admit_after: 'jamais' }));
+    await assertFails(updateDoc(c(as('dele'), C1), { ...at(7), invite_code: 'BBBB-BBBB' }));   // code d'une autre classe
+  });
+  test('quelqu\'un qui revient avec une nouvelle clé n\'est jamais admis automatiquement', async () => {
+    await raw((db) => setDoc(c(db, C1, 'stats', 'pend'), { xp: 5 }));
+    await assertFails(updateDoc(user(as('dele'), 'pend'), { status: 'active', probation: true }));
+    await assertSucceeds(updateDoc(user(as('dele'), 'pend'), { status: 'active' }));
+  });
+  test('un code gardé de côté par un ancien délégué n\'ouvre rien (élève ou prof)', async () => {
+    await raw((db) => setDoc(doc(db, 'invites', 'CACH-CACH'), { class_id: C1, role: 'student' }));
+    const join = (role, code) => updateDoc(user(as('newbie'), 'newbie'), { class_id: C1, status: 'pending', role, invite_code: code });
+    await assertFails(join('student', 'CACH-CACH'));
+    await assertFails(join('teacher', 'UUUU-UUUU'));
+    await assertSucceeds(join('teacher', 'TTTT-TTTT'));
+  });
+  test('rejoindre avec le code rangé dans join_codes (appli actuelle)', async () => {
+    const go = (code) => { const db = as('newbie'); const b = writeBatch(db);
+      b.set(doc(db, 'join_codes', 'newbie'), { code });
+      b.update(user(db, 'newbie'), { class_id: C1, status: 'pending', role: 'student', invite_code: deleteField() }); return b.commit(); };
+    await assertFails(go('ZZZZ-ZZZZ'));
+    await assertSucceeds(go('AAAA-AAAA'));
+  });
+
+  test('pas encore validé : pas de premier contact privé ni d\'appel, mais répondre est permis', async () => {
+    await onProbation('pend');
+    const pair = (a, b, by) => ({ members: [a, b], last_at: serverTimestamp(), last_by: by, updated_at: serverTimestamp(), blocked: [] });
+    const room = (host, to) => ({ host, invited: [host, to], ringing: [to], in: [host], declined: [], video: false, state: 'open',
+      rang_at: serverTimestamp(), created_at: serverTimestamp(), updated_at: serverTimestamp() });
+    await assertFails(setDoc(c(as('pend'), C1, 'pairs', 'alice_pend'), pair('alice', 'pend', 'pend')));
+    await assertFails(setDoc(c(as('pend'), C1, 'rooms', 'r1'), room('pend', 'alice')));
+    await assertSucceeds(setDoc(c(as('alice'), C1, 'pairs', 'alice_pend'), pair('alice', 'pend', 'alice')));
+    await assertSucceeds(setDoc(c(as('alice'), C1, 'rooms', 'r2'), room('alice', 'pend')));
+    await assertSucceeds(addDoc(collection(as('pend'), 'classes', C1, 'pairs', 'alice_pend', 'pm'), { user_id: 'pend', ...enc, created_at: serverTimestamp() }));
+  });
+
+  test('anti-spam : le document de limitation nomme le message qu\'il autorise', async () => {
+    const send = (ids, id, col = 'messages') => { const db = as('alice'); const b = writeBatch(db);
+      ids.forEach((m) => b.set(c(db, C1, col, m), { user_id: 'alice', epoch: 1, ...enc, pinned: false, created_at: serverTimestamp() }));
+      b.set(c(db, C1, 'rate', 'alice'), { last: serverTimestamp(), id }); return b.commit(); };
+    await assertFails(send(['a1', 'a2'], 'messages/a1'));
+    await assertFails(send(['a1'], 'messages/autre'));
+    await assertFails(send(['a1'], 'x'.repeat(200)));
+    await assertSucceeds(send(['a1'], 'messages/a1'));
+  });
+
+  test('les fichiers de la classe ne se listent pas (salle des profs comprise)', async () => {
+    await assertFails(getDocs(collection(as('alice'), 'classes', C1, 'chunks')));
+    await assertFails(getDocs(query(collection(as('alice'), 'classes', C1, 'chunks'), where('uploader', '==', 'prof'))));
+    await assertSucceeds(getDoc(c(as('alice'), C1, 'chunks', 'f1_0')));
+  });
+
+  test('en sourdine, on ne réécrit pas ses messages récents', async () => {
+    const edit = { iv: 'J'.repeat(16), ciphertext: 'D'.repeat(40), edited_at: serverTimestamp() };
+    await assertSucceeds(updateDoc(c(as('alice'), C1, 'messages', 'm1'), edit));
+    await raw((db) => updateDoc(user(db, 'alice'), { muted_until: Timestamp.fromMillis(Date.now() + 36e5) }));
+    await assertFails(updateDoc(c(as('alice'), C1, 'messages', 'm1'), edit));
+  });
+
+  test('journal de modération : la trace d\'une suppression dit la vérité', async () => {
+    const del = (entry, id = 'm1_del') => { const db = as('depu'); const b = writeBatch(db);
+      b.update(c(db, C1, 'messages', 'm1'), { deleted_at: serverTimestamp(), deleted_by: 'depu', pinned: false });
+      b.set(c(db, C1, 'modlog', id), { action: 'delete', target: 'alice', channel: 'messages', detail: '', by: 'depu', at: serverTimestamp(), ...entry }); return b.commit(); };
+    await assertFails(del({ action: 'slow' }));
+    await assertFails(del({ target: 'bob' }));
+    await assertFails(del({ channel: 'announcements' }));
+    await assertSucceeds(del({}));
+  });
+  test('épingler puis désépingler laisse à chaque fois une trace à jour', async () => {
+    const pin = (pinned, withLog = true) => { const db = as('dele'); const b = writeBatch(db);
+      b.update(c(db, C1, 'messages', 'm1'), { pinned });
+      if (withLog) b.set(c(db, C1, 'modlog', 'm1_pin'), { action: pinned ? 'pin' : 'unpin', target: 'alice', channel: 'messages', detail: '', by: 'dele', at: serverTimestamp() });
+      return b.commit(); };
+    await assertSucceeds(pin(true));
+    await assertFails(pin(false, false));
+    await assertSucceeds(pin(false));
+  });
+
+  test('une classe ne peut pas avoir un identifiant piégé', async () => {
+    const create = (cid, code) => { const db = as('newbie'); const b = writeBatch(db);
+      b.set(c(db, cid), { name: 'Terminale', invite_code: code, key_epoch: 1, created_by: 'newbie', created_at: serverTimestamp() });
+      b.set(doc(db, 'invites', code), { class_id: cid });
+      b.update(user(db, 'newbie'), { class_id: cid, status: 'active', role: 'delegate' }); return b.commit(); };
+    await assertFails(create('bad.class', 'CCCC-CCC1'));
+    await assertSucceeds(create('N'.repeat(20), 'CCCC-CCC2'));
+  });
+
+  test('petites limites : un pseudo par compte, minuteur, listes, « écrire au créateur »', async () => {
+    await assertFails(setDoc(doc(as('alice'), 'usernames', 'alice2'), { uid: 'alice' }));
+    await raw(async (db) => {
+      await setDoc(c(db, C1, 'org', 'l9'), { kind: 'list', by: 'alice', claims: {}, epoch: 1, ...enc, created_at: Timestamp.now() });
+      await setDoc(doc(db, 'feedback_rate', 'alice'), { last: Timestamp.now() });
+    });
+    await assertFails(updateDoc(c(as('bob'), C1, 'org', 'l9'), { 'claims.bob': ['x'.repeat(5000)] }));
+    await assertSucceeds(updateDoc(c(as('bob'), C1, 'org', 'l9'), { 'claims.bob': [3] }));
+    await assertFails(deleteDoc(doc(as('alice'), 'feedback_rate', 'alice')));
+    const room = { by: 'alice', focus: 25, pause: 5, rounds: 4, start: Date.now(), updated_at: serverTimestamp() };
+    await assertFails(setDoc(c(as('alice'), C1, 'study_room', 'current'), { ...room, people: { alice: 'x'.repeat(1000) } }));
+    await assertSucceeds(setDoc(c(as('alice'), C1, 'study_room', 'current'), { ...room, people: { alice: true } }));
+    await assertFails(updateDoc(c(as('bob'), C1, 'study_room', 'current'), { 'people.bob': 'x'.repeat(1000), updated_at: serverTimestamp() }));
+    await assertSucceeds(updateDoc(c(as('bob'), C1, 'study_room', 'current'), { 'people.bob': true, updated_at: serverTimestamp() }));
+  });
+  test('un remplacement de délégué ne peut pas être préparé à l\'avance', async () => {
+    const far = Timestamp.fromMillis(Date.now() + 900 * 864e5);
+    const start = (id, extra) => { const db = as(id); const b = writeBatch(db);
+      b.set(doc(db, 'usernames', id), { uid: id });
+      b.set(user(db, id), { username: id, display_name: id, color: '#7c5cff', public_key: 'k'.repeat(120), role: 'student', status: 'none', class_id: null, created_at: serverTimestamp(), ...extra });
+      return b.commit(); };
+    await assertFails(start('ruse', { acting_until: far }));
+    await assertFails(start('ruse', { probation: true }));
+    await assertSucceeds(start('ruse', {}));
+    await raw((db) => updateDoc(user(db, 'bob'), { acting_until: far }));   // an account made before
+    await assertFails(updateDoc(user(as('dele'), 'bob'), { role: 'deputy' }));
+    await raw((db) => updateDoc(user(db, 'bob'), { acting_until: Timestamp.fromMillis(Date.now() - 864e5) }));
+    await assertSucceeds(updateDoc(user(as('dele'), 'bob'), { role: 'deputy' }));
   });
 });

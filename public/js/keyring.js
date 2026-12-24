@@ -3,7 +3,7 @@ import { collection, doc, getDoc, getDocs, query, where, limit, setDoc, writeBat
 import { db, sub, classRef, userRef, plain } from './fb.js';
 import { state, emit, isDelegate } from './state.js';
 import { generateClassKey, wrapClassKey, unwrapClassKey, createIdentity, storePrivateKey, storeClassKey, keyCheck } from './crypto.js';
-import { keyTrusted, trustedOnly } from './pins.js';
+import { keyTrusted, trustedOnly, rekeyed } from './pins.js';
 
 /** Epochs whose key doesn't match the fingerprint of the class: never used to write, never passed on. */
 const suspect = new Set();
@@ -104,9 +104,16 @@ export const shareRefFor = (epoch, userId) => shareRef(state.cls.id, epoch, user
 
 let sharing = null;
 let again = false;
+const fullKey = () => `cc-shares-checked-${state.cls.id}`;
+/** Once a day on a delegate's device, every key of every member is checked (the collection grows with each new key). */
+function fullCheckDue() {
+  if (!isDelegate()) return false;
+  try { return Date.now() - Number(localStorage.getItem(fullKey()) || 0) > 864e5; } catch { return false; }
+}
 /**
  * Hands keys to any active member missing some, as long as their key is the one this device knows (js/pins.js).
- * Runs on every online client; duplicates are rejected by the rules.
+ * Runs on every online client; duplicates are rejected by the rules. Only the current key is looked at (few reads);
+ * someone who doesn't have it gets all the ones they miss. A member not validated yet (probation) only gets the current one.
  */
 export function shareNeeded() {
   if (sharing) { again = true; return sharing; }
@@ -115,10 +122,20 @@ export function shareNeeded() {
     try {
       await new Promise((r) => setTimeout(r, isDelegate() ? 150 : 500 + Math.random() * 2000));
       const cid = state.cls.id;
-      const have = new Map((await getDocs(sub(cid, 'shares'))).docs.map((d) => [d.id, d.get('to_public_key')]));
+      const now = state.cls.key_epoch;
+      const full = fullCheckDue();
+      const load = async (...filters) => (await getDocs(filters.length ? query(sub(cid, 'shares'), ...filters) : sub(cid, 'shares')))
+        .docs.map((d) => [d.id, d.get('to_public_key')]);
+      const have = new Map(await load(...(full ? [] : [where('epoch', '==', now)])));
       const jobs = [];
       for (const m of await trustedOnly([...state.members.values()].filter((x) => x.status === 'active'))) {
+        const mine = `${now}_${m.id}`;
+        const lacks = !have.has(mine) || (have.get(mine) && have.get(mine) !== m.public_key);
+        const back = rekeyed.delete(m.id);
+        if (!full && !lacks && !back) continue;
+        if (!full && !m.probation) for (const [id, k] of await load(where('user_id', '==', m.id))) have.set(id, k);
         for (const [epoch, key] of goodKeys()) {
+          if (m.probation && epoch !== now) continue;
           const id = `${epoch}_${m.id}`;
           // A share left from before that member's key changed can't be opened any more: a delegate replaces it.
           const stale = have.has(id) && have.get(id) && have.get(id) !== m.public_key && isDelegate();
@@ -127,7 +144,8 @@ export function shareNeeded() {
             .then(() => shareDoc(key, epoch, m.id, m.public_key)).then((d) => setDoc(shareRef(cid, epoch, m.id), d)));
         }
       }
-      await Promise.allSettled(jobs);
+      const done = await Promise.allSettled(jobs);
+      if (full && done.every((r) => r.status === 'fulfilled')) { try { localStorage.setItem(fullKey(), String(Date.now())); } catch { /* ignore */ } }
     } catch (err) {
       console.warn('Partage de clés', err);
     } finally {

@@ -11,7 +11,7 @@ import { initializeApp, cert } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { clockIn, inQuiet, weekLetter, digestText } from './clock.mjs';
-import { DATABASE_URL, syncMembers, tokenAllowed } from './members.mjs';
+import { DATABASE_URL, syncMembers, tokenAllowed, sendAll } from './members.mjs';
 import { runCleanup } from './cleanup.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -155,10 +155,10 @@ async function sendTo(recipients, data, label) {
 
 async function sendTokens(targets, data, label) {
   if (!targets.length) return;
-  const res = await getMessaging().sendEach(targets.map(([, t]) => ({
+  const res = await sendAll(targets.map(([, t]) => ({
     token: t.token, data,
     webpush: { headers: { Urgency: 'high', TTL: String(24 * 3600) } },
-  })));
+  })), (part) => getMessaging().sendEach(part));
 
   // Forget devices that uninstalled the app or revoked the permission.
   const dead = res.responses.map((r, i) => (!r.success && DEAD_TOKEN.has(r.error?.code) ? targets[i][0] : null)).filter(Boolean);

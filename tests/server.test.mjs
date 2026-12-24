@@ -3,18 +3,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clockIn, inQuiet, weekLetter, digestText } from '../server/clock.mjs';
-import { membersChanges, tokenAllowed } from '../server/members.mjs';
+import { membersChanges, tokenAllowed, sendAll, extraTokens, newRequests } from '../server/members.mjs';
+
+const C1 = 'a'.repeat(20);
+const C2 = 'b'.repeat(20);
 
 test('liste des membres (règles de la base temps réel) : ajouts, rôles, départs', () => {
   const users = new Map([
-    ['a', { class_id: 'c1', status: 'active', role: 'student' }], ['b', { class_id: 'c1', status: 'active', role: 'teacher' }],
-    ['d', { class_id: 'c2', status: 'active', role: 'delegate' }], ['e', { class_id: null, status: 'active', role: 'student' }],
+    ['a', { class_id: C1, status: 'active', role: 'student' }], ['b', { class_id: C1, status: 'active', role: 'teacher' }],
+    ['d', { class_id: C2, status: 'active', role: 'delegate' }], ['e', { class_id: null, status: 'active', role: 'student' }],
   ]);
-  assert.deepEqual(membersChanges(null, users), { 'members/c1/a': 'student', 'members/c1/b': 'teacher', 'members/c2/d': 'delegate' });
-  assert.deepEqual(membersChanges({ c1: { a: 'student', b: 'student', d: 'student', x: 'student' }, c2: { d: 'delegate' } }, users), {
-    'members/c1/b': 'teacher', 'members/c1/d': null, 'presence/c1/d': null, 'members/c1/x': null, 'presence/c1/x': null,
+  assert.deepEqual(membersChanges(null, users), { [`members/${C1}/a`]: 'student', [`members/${C1}/b`]: 'teacher', [`members/${C2}/d`]: 'delegate' });
+  assert.deepEqual(membersChanges({ [C1]: { a: 'student', b: 'student', d: 'student', x: 'student' }, [C2]: { d: 'delegate' } }, users), {
+    [`members/${C1}/b`]: 'teacher', [`members/${C1}/d`]: null, [`presence/${C1}/d`]: null, [`members/${C1}/x`]: null, [`presence/${C1}/x`]: null,
   });
-  assert.deepEqual(membersChanges({ c1: { a: 'student', b: 'teacher' }, c2: { d: 'delegate' } }, users), {});
+  assert.deepEqual(membersChanges({ [C1]: { a: 'student', b: 'teacher' }, [C2]: { d: 'delegate' } }, users), {});
 });
 
 test('notifications : plus rien vers les appareils d\'une session fermée', () => {
@@ -65,4 +68,37 @@ test('résumé du matin', () => {
   assert.equal(text, '📚 2 cours · début à 08h00 (Maths)\n🚫 Prof absent : SVT\n📅 Contrôle de SVT');
   assert.match(digestText({ slots, events: [], alerts: [], day: 4, week: 'B' }), /^📚 3 cours/);
   assert.equal(digestText({ slots, events: [], alerts: [], day: 5, week: 'A' }), null);   // samedi : rien
+});
+
+test('une classe à l\'identifiant piégé ne bloque pas les listes des autres', () => {
+  const users = new Map([['a', { class_id: C1, status: 'active', role: 'student' }], ['z', { class_id: 'bad.class', status: 'active', role: 'delegate' }]]);
+  assert.deepEqual(membersChanges(null, users), { [`members/${C1}/a`]: 'student' });
+});
+
+test('notifications : par groupes de 500, un groupe refusé n\'arrête pas les autres et ne fait oublier aucun appareil', async () => {
+  const sizes = [];
+  const res = await sendAll(Array.from({ length: 1100 }, (_, i) => i), async (part) => {
+    sizes.push(part.length);
+    if (sizes.length === 2) throw Object.assign(new Error('x'), { code: 'messaging/invalid-argument' });
+    return { responses: part.map(() => ({ success: true })) };
+  });
+  assert.deepEqual(sizes, [500, 500, 100]);
+  assert.equal(res.successCount, 600);
+  assert.equal(res.responses.length, 1100);
+  assert.equal(res.responses[600].error.code, undefined);
+});
+
+test('notifications : 10 appareils au plus par personne, les plus récents', () => {
+  const tokens = new Map(Array.from({ length: 12 }, (_, i) => [`t${i}`, { uid: 'a', at: i }]));
+  tokens.set('b1', { uid: 'b', at: 0 });
+  assert.deepEqual(extraTokens(tokens).sort(), ['t0', 't1']);
+});
+
+test('demandes d\'entrée : chaque demande est annoncée une seule fois aux délégués de sa classe', () => {
+  const users = new Map([['d', { class_id: C1, role: 'delegate' }], ['e', { class_id: C2, role: 'delegate' }], ['s', { class_id: C1, role: 'student' }]]);
+  const pending = new Map([['p1', { class_id: C1 }], ['p2', { class_id: C1 }]]);
+  const first = newRequests(pending, users);
+  assert.deepEqual([...first.byClass], [[C1, { count: 2, delegates: ['d'] }]]);
+  assert.equal(newRequests(pending, users, first.told).byClass.size, 0);
+  assert.deepEqual(newRequests(new Map(), users, first.told).told, []);
 });

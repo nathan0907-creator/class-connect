@@ -1,0 +1,156 @@
+/* general design polish: shared layout, loaded last (safe for every skin) */
+
+/* members: one scrolling page, then a tidy settings card instead of a cloud of buttons */
+#panel-members { overflow-y: auto; overscroll-behavior: contain; }
+#panel-members > .teacher-reports, #panel-members > .member-grid, #panel-members > .danger-zone { flex: none; overflow: visible; max-height: none; }
+#panel-members > .danger-zone {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 8px;
+  margin: 20px 4px 0; padding: 16px; border: 1px solid var(--border); border-radius: 16px;
+  background: color-mix(in srgb, var(--tint) 5%, transparent);
+}
+#panel-members > .danger-zone::before { content: 'Mon compte et réglages'; order: -2; grid-column: 1 / -1; font-weight: 700; font-size: 14px; margin-bottom: 4px; }
+#panel-members > .danger-zone::after { content: ''; order: 1; grid-column: 1 / -1; border-top: 1px solid var(--border); margin: 6px 0; }
+#panel-members > .danger-zone .btn { min-height: 44px; justify-content: flex-start; text-align: left; white-space: normal; line-height: 1.25; }
+#panel-members > .danger-zone [data-action="edit-profile"] { order: -1; }
+#panel-members > .danger-zone [data-action="leave"] { order: 2; justify-content: center; }
+#panel-members > .danger-zone [data-action="delete-account"] { order: 3; grid-column: -2 / -1; justify-content: center; }
+#panel-members > .side-legal { flex: none; margin-top: 12px; }
+
+/* empty states: a framed, centred card instead of text floating in a void */
+.panel div.empty:not(.small-empty) {
+  width: min(100%, 560px); margin: 24px auto; padding: 40px 24px; gap: 14px; box-sizing: border-box;
+  border: 1px dashed var(--border-strong); border-radius: 16px; background: color-mix(in srgb, var(--tint) 5%, transparent);
+}
+.panel div.empty p { margin: 0; max-width: 42ch; line-height: 1.5; text-wrap: balance; }
+
+/* revision: a little air between the tool shortcuts and the subjects */
+#panel-study .study-extras { margin-bottom: 14px; }
+#panel-study .subject-chips { margin-top: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.eco):not(.calm) .panel.active div.empty { animation: polish-rise .4s var(--ease) both; }
+  body:not(.eco):not(.calm) .panel.active :is(div.empty, .study-placeholder) > .ico { animation: polish-float 4s ease-in-out infinite; }
+}
+@keyframes polish-rise { from { opacity: 0; translate: 0 10px; } }
+@keyframes polish-float { 50% { translate: 0 -6px; } }
+
+/* phones */
+@media (max-width: 640px) {
+  /* header actions fill the width, side by side when there are two */
+  .panel > .panel-head > .btn { width: 100%; justify-content: center; min-height: 44px; }
+  .panel > .panel-head > .btn-row { width: 100%; flex-wrap: nowrap; }
+  .panel > .panel-head > .btn-row > .btn { flex: 1 1 0; min-width: 0; min-height: 44px; justify-content: center; white-space: normal; line-height: 1.2; padding-inline: 10px; }
+
+  /* chat: search / gallery / pins sit next to the title instead of taking their own row */
+  #panel-chat > .panel-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; row-gap: 4px; align-items: center; }
+  #panel-chat > .panel-head > div:first-child { display: contents; }
+  #panel-chat > .panel-head > div:first-child > * { grid-column: 1 / -1; min-width: 0; margin-block: 0; }
+  #panel-chat > .panel-head > div:first-child > h2 { grid-column: 1; grid-row: 1; }
+  #panel-chat .chat-head-tools { grid-column: 2; grid-row: 1; gap: 0; }
+  #panel-chat .chat-head-tools .icon-btn { width: 44px; height: 44px; }
+
+  #panel-members > .danger-zone { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 16px 2px 0; padding: 12px; }
+  #panel-members > .danger-zone .btn { padding-inline: 10px; }
+  #panel-members > .danger-zone [data-action="delete-account"] { grid-column: auto; }
+
+  /* revision: the whole page scrolls, shortcuts and subjects become swipeable rows, nothing overflows sideways */
+  #panel-study { overflow-y: auto; overscroll-behavior: contain; }
+  #panel-study > * { flex: none; }
+  #panel-study > .study-extras, #panel-study > .subject-chips {
+    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; max-height: none; min-height: 48px; align-items: center;
+    scrollbar-width: none; margin: 0 0 8px; padding: 2px 24px 2px 2px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  #panel-study :is(.study-extras, .subject-chips) > * { flex: none; min-height: 44px; }
+  #panel-study > .study-layout { flex: none; overflow: visible; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #panel-study :is(.course-lib, .study-main) { min-width: 0; overflow: visible; }
+  #panel-study .study-tools { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #panel-study .study-tools > button { flex: none; min-height: 44px; }
+}
+
+/* ================================================================ arriving: sign-in, class code, waiting screen */
+
+/* « ✉️ Invitation reçue » on top of the sign-in card, for as long as the invitation waits */
+.invite-note {
+  display: flex; align-items: center; gap: 12px; margin: 18px 0 0; padding: 11px 14px; border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--text-2); font-size: 13px; line-height: 1.45;
+}
+.invite-note[hidden] { display: none; }
+.invite-note b { color: var(--text); font-size: 14px; }
+.invite-note code { padding: 0 6px; background: none; color: var(--text-2); font-size: 12.5px; letter-spacing: .06em; white-space: nowrap; }
+.invite-note .link-btn { display: inline; padding: 6px 0; margin: 0; font-size: 12.5px; }
+.invite-note-icon { flex: none; font-size: 22px; line-height: 1; }
+.invite-note:not([hidden]) ~ .stage { padding-top: 14px; margin-bottom: 12px; }
+
+/* class screen: joining comes first, creating is the second choice */
+.class-choice > .section-title { margin-bottom: 14px; }
+.choice-grid { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); align-items: start; }
+#form-create .big-icon { width: 52px; height: 52px; border-radius: 16px; }
+#form-create .big-icon .ico { width: 24px; height: 24px; }
+.choice-card .form-error { margin: 0; line-height: 1.45; text-wrap: balance; }
+.choice-card .form-error:empty { min-height: 0; margin-top: -14px; }
+#form-join .code-input::placeholder { color: transparent; }
+.create-toggle { display: none; }
+.class-choice > .btn-row { justify-content: center; margin-top: 22px; }
+#view-class h2:focus, #view-pending h2:focus, #view-unlock h2:focus, #view-app h2:focus { outline: none; }
+@media (max-width: 960px) {
+  .choice-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: 480px; }
+  .create-toggle { display: inline-flex; min-height: 46px; white-space: normal; line-height: 1.25; }
+  .class-choice:not(.creating) #form-create { display: none; }
+}
+@media (max-width: 640px) {
+  .choice-card { padding: 22px 18px; gap: 12px; }
+  #form-join .big-icon { display: none; }
+  .class-choice > .btn-row .btn { min-height: 44px; }
+}
+
+/* waiting for a delegate: soft rings around a pearl, no countdown, no hurry */
+.pending-text { margin: 0; color: var(--text-2); line-height: 1.55; text-wrap: pretty; }
+.pending-text b { color: var(--text); }
+#view-pending .journey { margin: 4px auto; gap: 6px 14px; }
+#view-pending .pending-number { padding-top: 12px; border-top: 1px solid var(--border); text-wrap: balance; }
+#view-pending .wait-mark { border: 0; animation: none; }
+#view-pending .wait-mark::before, #view-pending .wait-mark::after {
+  content: ''; position: absolute; inset: 8px; border-radius: 50%; border: 2px solid var(--accent-2); opacity: .35;
+}
+#view-pending .wait-mark::after { inset: 0; opacity: .18; }
+
+/* the invitation of the class: the code is what people read from the back of the room */
+.invite-modal .invite-code { width: 100%; box-sizing: border-box; font-size: clamp(30px, 9vw, 46px); letter-spacing: .12em; white-space: nowrap; }
+
+/* a chat without a message */
+.chat-empty { display: none; }
+.messages:empty ~ .chat-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(100%, 420px); box-sizing: border-box;
+  margin: clamp(24px, 9vh, 90px) auto 24px; padding: 28px 22px; text-align: center; color: var(--text-2);
+  border: 1px dashed var(--border-strong); border-radius: 20px; background: color-mix(in srgb, var(--tint) 6%, transparent);
+  animation: polish-rise .45s var(--ease) 1.2s both;   /* the first messages have the time to come: no flash */
+}
+.chat-empty p { margin: 0; line-height: 1.5; }
+.chat-empty b, .chat-empty p span { display: block; }
+.chat-empty b { color: var(--text); font-size: 16px; }
+#panel-chat.composer-locked .chat-empty p span { display: none; }   /* a channel one only reads */
+.chat-empty-icon { font-size: 34px; line-height: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.eco):not(.calm) .invite-note { animation: polish-rise .5s var(--ease) .25s both; }
+  body:not(.eco):not(.calm) .invite-note-icon { animation: note-hello 5s ease-in-out 1s infinite; }
+  body:not(.eco):not(.calm) #view-class.active .class-choice > *, body:not(.eco):not(.calm) #view-pending.active .center-card > * { animation: polish-rise .45s var(--ease) both; }
+  body:not(.eco):not(.calm) #view-class.active .class-choice > :nth-child(2), body:not(.eco):not(.calm) #view-pending.active .center-card > :nth-child(n+3) { animation-delay: .08s; }
+  body:not(.eco):not(.calm) #view-class.active .class-choice > :nth-child(n+3), body:not(.eco):not(.calm) #view-pending.active .center-card > :nth-child(n+5) { animation-delay: .16s; }
+  body:not(.eco):not(.calm) #view-pending.active .center-card > :nth-child(n+7) { animation-delay: .24s; }
+  body:not(.eco):not(.calm) .class-choice.creating #form-create { animation: polish-rise .35s var(--ease) both; }
+  /* the step that was just done pops */
+  body:not(.eco):not(.calm) :is(#view-class, #view-pending).active .journey li.done span { animation: step-done .55s var(--spring) .35s both; }
+  body:not(.eco):not(.calm) #view-pending.active .journey li.done:nth-child(2) span { animation-delay: .6s; }
+  body:not(.eco):not(.calm) #view-pending .wait-mark span { animation: wait-breathe 3.4s ease-in-out infinite; }
+  body:not(.eco):not(.calm) #view-pending .wait-mark::before { animation: wait-ring 3.4s ease-out infinite; }
+  body:not(.eco):not(.calm) #view-pending .wait-mark::after { animation: wait-ring 3.4s ease-out 1.1s infinite; }
+  body:not(.eco):not(.calm) .invite-modal .invite-code { animation: step-done .5s var(--spring) .15s both, shimmer 5s linear infinite; }
+}
+@keyframes note-hello { 0%, 12%, 100% { rotate: 0deg; translate: 0 0; } 3% { rotate: -9deg; translate: 0 -3px; } 6% { rotate: 7deg; } 9% { rotate: -3deg; translate: 0 0; } }
+@keyframes step-done { from { scale: .4; opacity: 0; } }
+@keyframes wait-breathe { 50% { scale: .9; } }
+@keyframes wait-ring { 0% { transform: scale(.72); opacity: 0; } 35% { opacity: .5; } 100% { transform: scale(1.22); opacity: 0; } }

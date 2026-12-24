@@ -1,5 +1,7 @@
-// Installable app: service worker registration + an install invitation shown at every start until the app is installed.
-import { $$, h, icon, modal, toast } from './ui.js';
+// Installable app: service worker registration + an install invitation shown at every start until the app is installed
+// (once in the class only: before that, the pupil has an account to create and a code to send).
+import { on } from './state.js';
+import { $$, h, icon, modal, toast, popupTurn } from './ui.js';
 
 const INSTALLED = 'cc-installed';
 let deferred = null;   // Chrome / Edge / Samsung "beforeinstallprompt" event
@@ -24,7 +26,7 @@ export function initInstall() {
     e.preventDefault();
     deferred = e;
     remember('0');
-    setTimeout(showBanner, 1500);
+    offerInstall();
   });
   window.addEventListener('appinstalled', () => {
     remember('1');
@@ -34,11 +36,23 @@ export function initInstall() {
     toast('Class Connect est installé 🚀 Retrouve-le sur ton écran d\'accueil.', 'success', 6000);
   });
   // Safari (iPhone / iPad) has no install button: explain how to do it by hand.
-  if (isIOS()) setTimeout(showBanner, 2500);
+  // The installed app has its own storage there: installing before joining would lose the invitation.
+  on('app-ready', offerInstall);
+}
+
+const inClass = () => document.body.dataset.view === 'app';
+let waiting = false;
+/** The banner comes last, once the other windows are closed. */
+async function offerInstall() {
+  if (waiting || banner || !inClass() || !(deferred || isIOS())) return;
+  waiting = true;
+  await popupTurn(9);
+  waiting = false;
+  showBanner();
 }
 
 function showBanner() {
-  if (banner || standalone()) return;
+  if (banner || standalone() || !inClass()) return;
   const ios = !deferred && isIOS();
   if (!deferred && !ios) return;
   banner = h('aside.install-banner', { role: 'dialog', 'aria-label': 'Installer l\'application' },
