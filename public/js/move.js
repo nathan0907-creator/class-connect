@@ -2,7 +2,7 @@
 // encryption keys saved here can't be read by the new one. Rather than asking for the password again, this page hands
 // them over to the new one, window to window, inside the browser: nothing goes through the address bar or a server, and
 // each side checks who it talks to. Nobody is forced: this app keeps working for those who stay, or when it fails.
-import { MOVE_OPEN, NEW_SITE, OLD_SITE } from './config.js';
+import { FIREBASE_CONFIG, MOVE_OPEN, NEW_SITE, OLD_SITE } from './config.js';
 import { $$, h, confirmDialog, toast } from './ui.js';
 
 const AUTH_DB = 'firebaseLocalStorageDb', AUTH_STORE = 'firebaseLocalStorage';
@@ -68,6 +68,15 @@ const sessions = () => Promise.race([
   rows(AUTH_DB, AUTH_STORE).then((all) => all.filter(([k]) => String(k).startsWith('firebase:authUser:'))),
   wait(3000).then(() => { throw problem('silent'); }),
 ]);
+
+/**
+ * Is anything written offline still waiting to be sent? Read in Firestore's own queue: asking Firestore itself depends
+ * on the network, and a slow one would hold back someone who has nothing waiting. Unknown counts as « yes ».
+ */
+const waiting = () => Promise.race([
+  rows(`firestore/[DEFAULT]/${FIREBASE_CONFIG.projectId}/main`, 'mutations').then((all) => all.length > 0),
+  wait(3000).then(() => true),
+]).catch(() => true);
 
 async function belongings() {
   const settings = [];
@@ -190,7 +199,7 @@ export async function moveOut({ show, box, flush, stopPush, clearOfflineData }) 
   const all = known.length && !unable;
   // Starts now, so that it is over when the button is pressed.
   const flushed = all ? flush().then(() => true, () => false) : null;
-  const sent = () => Promise.race([flushed, wait(12_000).then(() => false)]);
+  const sent = async () => !(await waiting()) || (await Promise.race([flushed, wait(12_000).then(() => false)])) || !(await waiting());
 
   return new Promise((resolve) => {
     let abort = null, finished = false, emptied = false;
