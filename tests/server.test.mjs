@@ -18,6 +18,10 @@ test('liste des membres (règles de la base temps réel) : ajouts, rôles, dépa
     [`members/${C1}/b`]: 'teacher', [`members/${C1}/d`]: null, [`presence/${C1}/d`]: null, [`members/${C1}/x`]: null, [`presence/${C1}/x`]: null,
   });
   assert.deepEqual(membersChanges({ [C1]: { a: 'student', b: 'teacher' }, [C2]: { d: 'delegate' } }, users), {});
+  // Encore affiché en ligne dans une classe quittée : effacé, sans toucher aux vrais membres.
+  assert.deepEqual(membersChanges({ [C1]: { a: 'student', b: 'teacher' }, [C2]: { d: 'delegate' } }, users, { [C1]: { a: true, d: true, z: true } }), {
+    [`presence/${C1}/d`]: null, [`presence/${C1}/z`]: null,
+  });
 });
 
 test('notifications : plus rien vers les appareils d\'une session fermée', () => {

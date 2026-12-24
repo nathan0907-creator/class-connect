@@ -27,16 +27,25 @@ export async function startPresence(classId) {
   again = () => { if (mySession === session) { clearTimeout(retry); retry = setTimeout(() => startPresence(classId), RETRY); } };
   const mine = ref(rtdb, `presence/${cid}/${state.me.id}`);
 
-  offs.push(onValue(ref(rtdb, '.info/connected'), async (snap) => {
-    if (!snap.val()) return;
+  let connected = false, shown = false, back = null;
+  const show = async () => {
     try {
       await onDisconnect(mine).remove();
       await set(mine, true);
+      shown = true;
     } catch { again(); }
-  }));
+  };
+  offs.push(onValue(ref(rtdb, '.info/connected'), (snap) => {
+    connected = !!snap.val();
+    shown = false;
+    if (connected) show();
+  }), () => clearTimeout(back));
   offs.push(onValue(ref(rtdb, `presence/${cid}`), (snap) => {
     state.online = new Set(Object.keys(snap.val() || {}));
     emit('presence');
+    // Same account open elsewhere (other tab, phone): closing it erases the presence they share. Still here: say it again.
+    clearTimeout(back);
+    if (connected && shown && !state.online.has(state.me?.id)) back = setTimeout(() => { if (mySession === session && connected) show(); }, 1500);
   }, () => again()));
   // The chat opens its channel before presence starts: begin watching typing now.
   if (wantedChannel) watchTyping(wantedChannel);

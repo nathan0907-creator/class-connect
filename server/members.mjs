@@ -9,8 +9,12 @@ export const DATABASE_URL = 'https://class-connectv3-default-rtdb.europe-west1.f
 const CLASS_ID = /^[A-Za-z0-9]{20}$/;
 
 /** Writes to apply ("members/class/uid" -> role, null = removed) to go from the stored list to the active members. */
-export function membersChanges(stored, users) {
+export function membersChanges(stored, users, presence = null) {
   const changes = {};
+  // Someone shown online in a class they are no longer in.
+  for (const [cid, list] of Object.entries(presence || {})) {
+    for (const uid of Object.keys(list || {})) if (users.get(uid)?.class_id !== cid) changes[`presence/${cid}/${uid}`] = null;
+  }
   for (const [uid, u] of users) {
     if (CLASS_ID.test(u.class_id || '') && (u.status ?? 'active') === 'active' && stored?.[u.class_id]?.[uid] !== (u.role || 'student')) {
       changes[`members/${u.class_id}/${uid}`] = u.role || 'student';
@@ -73,7 +77,8 @@ export async function syncMembers(users, ms = 20_000) {
   if (!users.size) return 0;   // nothing loaded: never empty the list by mistake
   const work = (async () => {
     const root = getDatabase().ref();
-    const changes = membersChanges((await root.child('members').get()).val(), users);
+    const [stored, presence] = await Promise.all(['members', 'presence'].map((k) => root.child(k).get()));
+    const changes = membersChanges(stored.val(), users, presence.val());
     if (Object.keys(changes).length) await root.update(changes);
     return Object.keys(changes).length;
   })();
