@@ -36,7 +36,7 @@ const TOPICS = {
       h('ol.guide-steps',
         step(1, 'Avec un lien ou un QR code', 'Ouvre simplement le lien envoyé par ton délégué (ou scanne le QR code), puis connecte-toi ou crée ton compte : ta demande part toute seule.'),
         step(2, 'Avec un code', 'Sinon, dans « Rejoindre une classe », tape ou colle le code du type ', h('b', 'ABCD-EFGH'), ' donné par ton délégué : il part tout seul dès qu\'il est complet. Professeurs : utilisez le code professeur.'),
-        step(3, 'Préviens ton délégué', 'Tu entres dès qu\'un délégué ouvre Class Connect. Sur l\'écran d\'attente, touche « Prévenir mon délégué » pour lui envoyer un message.'),
+        step(3, 'Dis-le à ton délégué en vrai', 'Tu entres dès qu\'un délégué a Class Connect ouvert. Tu peux discuter tout de suite. Quand il t\'a validé, tu peux aussi voter, écrire en privé et lire les anciens messages.'),
         step(4, 'Tu es délégué ?', 'Si ta classe n\'existe pas encore, choisis « Créer une classe » : le code et le QR code à partager s\'affichent tout de suite. Tu les retrouves ensuite dans Classe → Délégué.')),
       tip('🔑 « En attente de la clé… » après la validation ? Un membre déjà dans la classe doit être en ligne pour te transmettre la clé de chiffrement : ça se fait tout seul.'),
     ],

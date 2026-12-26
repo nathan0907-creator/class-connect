@@ -162,3 +162,72 @@
 #moved-box b { overflow-wrap: anywhere; }
 #moved-box .move-note { max-width: 34ch; }
 #moved-box .btn { max-width: 100%; white-space: normal; }
+
+/* « Comment installer » : the little phone (install-guide.js) */
+.tuto { display: grid; gap: 14px; }
+.tuto > p { margin: 0; }
+.tuto-tabs { display: flex; gap: 6px; justify-content: center; }
+.tuto-tabs button { flex: 1; min-height: 44px; padding: 8px; border-radius: 12px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-2); font: inherit; font-weight: 600; cursor: pointer; }
+.tuto-tabs button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.tuto-stage { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: center; }
+.tuto-steps { flex: 1 1 230px; list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.tuto-steps button { display: flex; gap: 10px; align-items: center; width: 100%; min-height: 44px; padding: 7px 9px; border: 0; border-radius: 12px; background: transparent; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; transition: background .3s; }
+.tuto-steps li.on button { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
+.tuto-steps .guide-num { flex: none; }
+.tuto-steps b, .tuto-steps small { display: block; }
+.tuto-steps b { font-size: 14.5px; }
+.tuto-steps small { font-size: 12.5px; line-height: 1.35; }
+.tuto-phone { position: relative; flex: none; width: 176px; height: 300px; overflow: hidden; border: 6px solid #10121c; border-radius: 28px; background: #e9edf7; color: #1d2233; font: 600 10.5px/1.2 system-ui, sans-serif; box-shadow: 0 0 0 1px rgba(255, 255, 255, .22), 0 18px 40px -18px #000; }
+.tuto-page { height: 100%; display: flex; flex-direction: column; }
+.tuto-bar { display: flex; align-items: center; gap: 4px; padding: 10px 6px 8px 8px; background: #fff; }
+.tuto-bar span { flex: 1; min-width: 0; padding: 6px 9px; border-radius: 99px; background: #e9edf7; font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tuto-dots { width: 20px; text-align: center; font-size: 17px; }
+.tuto-chat { flex: 1; display: grid; align-content: start; gap: 9px; padding: 14px 10px; }
+.tuto-chat i { width: 62%; height: 24px; border-radius: 12px; background: #fff; }
+.tuto-chat i:nth-child(even) { justify-self: end; width: 50%; background: #5b9dff; }
+.tuto-foot { display: flex; justify-content: space-around; align-items: center; height: 40px; background: #fff; color: #1677ff; font-size: 17px; }
+.tuto-share { position: relative; display: block; width: 13px; height: 12px; border: 1.8px solid currentColor; border-top: 0; border-radius: 2px; }
+.tuto-share::before { content: "↑"; position: absolute; left: 50%; top: -11px; translate: -50% 0; font: 700 14px/1 system-ui; }
+.tuto-menu, .tuto-ask, .tuto-home { position: absolute; opacity: 0; transition: opacity .3s, transform .4s var(--ease); }
+.tuto-menu, .tuto-ask { background: #fff; box-shadow: 0 10px 34px -8px rgba(10, 14, 40, .55); }
+.tuto-menu { top: 12px; right: 6px; width: 146px; padding: 5px; border-radius: 10px; transform: scale(.7); transform-origin: top right; }
+.tuto-line { display: block; padding: 10px 7px; border-radius: 7px; }
+.tuto-phone .hot { color: #0b57d0; }
+.tuto-line.hot { background: #dbe8ff; }
+.tuto-ask { left: 10px; right: 10px; top: 86px; padding: 12px; border-radius: 16px; transform: translateY(24px); }
+.tuto-app { display: flex; align-items: center; gap: 8px; margin: 2px 0 12px; font-size: 12px; }
+.tuto-app img { width: 34px; height: 34px; border-radius: 9px; }
+.tuto-top { display: flex; justify-content: space-between; padding: 0 4px; font-size: 11.5px; }
+.iphone .tuto-menu { top: auto; left: 6px; right: 6px; bottom: 6px; width: auto; border-radius: 16px; transform: translateY(60px); }
+.iphone .tuto-ask { left: 0; right: 0; top: 40px; bottom: 0; border-radius: 16px 16px 0 0; }
+.iphone .tuto-top { margin-bottom: 18px; }
+.tuto-home { inset: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 8px; align-content: start; justify-items: center; padding: 34px 10px; background: linear-gradient(160deg, #3558d8, #a04ec9); }
+.tuto-home i, .tuto-home img { width: 36px; height: 36px; border-radius: 10px; }
+.tuto-home i { background: rgba(255, 255, 255, .28); }
+.tuto-home span { display: grid; justify-items: center; gap: 3px; color: #fff; }
+.tuto-home small { font-size: 8px; white-space: nowrap; }
+.tuto-phone[data-step="1"] .tuto-menu, .tuto-phone[data-step="2"] .tuto-ask, .tuto-phone[data-step="3"] .tuto-home { opacity: 1; transform: none; }
+.tuto-phone[data-step="3"] .tuto-home span { animation: step-done .6s var(--spring) .3s both; }
+.tuto-finger { position: absolute; left: 0; top: 0; width: 30px; height: 30px; margin: -15px; border-radius: 50%; border: 2px solid #fff; background: rgba(255, 70, 110, .55); box-shadow: 0 2px 10px rgba(0, 0, 0, .4); transition: translate .6s var(--ease); animation: tuto-tap 1.1s ease-in-out infinite; }
+@keyframes tuto-tap { 0%, 100% { scale: 1; } 50% { scale: .72; } }
+.tuto-orbi { display: flex; align-items: center; gap: 12px; }
+.tuto-orb { flex: none; width: 58px; height: 58px; filter: drop-shadow(0 6px 10px rgba(20, 90, 220, .5)); }
+.tuto-orb svg { width: 100%; height: 100%; overflow: visible; }
+.tuto-says { position: relative; flex: 1; min-width: 0; min-height: 112px; display: grid; align-content: center; padding: 9px 13px; border-radius: 16px 16px 16px 4px; background: #fff; color: #10203f; }
+.tuto-says b { font-size: 15px; line-height: 1.3; }
+.tuto-says small { font-size: 13px; line-height: 1.35; color: #3a4a6b; }
+@media (max-width: 520px) {
+  .tuto { gap: 10px; }
+  .tuto-stage { gap: 10px; }
+  .tuto-phone { height: 250px; }
+  .demo .tuto-steps { flex: 1 0 100%; display: flex; justify-content: center; gap: 4px; }
+  .demo .tuto-steps button { width: 48px; justify-content: center; }
+  .demo .tuto-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (prefers-reduced-motion: reduce) { .tuto-finger { animation: none; transition: none; } .tuto-menu, .tuto-ask, .tuto-home { transition: none; } }
+body.calm .tuto-finger { animation: none; }
+
+/* Newcomer not validated yet: what to do next, above the chat */
+.trial-banner { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 9px 12px; border-radius: 14px; font-size: 14px; line-height: 1.4; background: color-mix(in srgb, var(--gold) 14%, transparent); border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent); }
+.trial-banner > span:first-child { font-size: 22px; }
+.modal .pending-item .pi-info { flex: 1 1 calc(100% - 64px); }   /* the name, then both buttons side by side */

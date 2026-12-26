@@ -5,7 +5,7 @@ import {
   onSnapshot, query, where, orderBy, limitToLast, setDoc, updateDoc, addDoc, serverTimestamp, arrayUnion, arrayRemove,
 } from 'firebase/firestore';
 import { sub, plain } from './fb.js';
-import { state, on, emit, isTeacher, memberName } from './state.js';
+import { state, on, emit, isTeacher, memberName, onTrial, mustBeValidated } from './state.js';
 import { peerKey, encryptJSON, decryptJSON } from './crypto.js';
 import { keyTrusted, keyChanged } from './pins.js';
 import { notify } from './notify.js';
@@ -38,9 +38,9 @@ const setSeen = (pid, t) => { try { localStorage.setItem(seenKey(pid), String(t)
 const online = (id) => !!state.online?.has(id);
 export const isOnline = online;
 const draftKey = (otherId) => `cc-pm-draft-${state.cls?.id}-${pairId(otherId)}`;
-const canPM = () => !!state.me && !isTeacher() && state.me.status === 'active';
+const canPM = () => !!state.me && !isTeacher() && state.me.status === 'active' && !onTrial();
 const classmates = () => [...state.members.values()]
-  .filter((m) => m.status === 'active' && m.role !== 'teacher' && m.id !== state.me.id)
+  .filter((m) => m.status === 'active' && m.role !== 'teacher' && m.id !== state.me.id && !m.probation)
   .sort((a, b) => a.display_name.localeCompare(b.display_name, 'fr'));
 
 /** The key shared with that classmate (also used to encrypt the set-up of calls). */
@@ -60,16 +60,17 @@ const blockedState = (otherId) => {
 export const blockedWith = (otherId) => !!blockedState(otherId);
 export const classmateList = () => classmates();
 
-/** Admitted with the code, not validated by a delegate yet: answers are fine, first contact isn't (firestore.rules, settled). */
-export const NOT_YET = 'Un délégué doit d\'abord te valider avant que tu puisses écrire ou appeler en privé. Tu peux déjà répondre à qui t\'écrit.';
+/** Said about a classmate a delegate hasn't validated yet: no private message or call with them. */
+export const notYet = (id) => (state.members.get(id)?.probation ? `${memberName(id)} doit d'abord être validé·e par un délégué.` : '');
 /** Creates the conversation if needed (calls need it too). Throws when it is blocked. */
 export async function ensurePair(otherId) {
+  mustBeValidated();
+  if (notYet(otherId)) throw new Error(notYet(otherId));
   const p = pairs.get(pairId(otherId));
   if (p) {
     if (p.blocked?.length) throw new Error('Cette conversation est bloquée');
     return p;
   }
-  if (state.me.probation) throw new Error(NOT_YET);
   await setDoc(pairRef(otherId), {
     members: [state.me.id, otherId].sort(), last_at: serverTimestamp(), last_by: state.me.id, updated_at: serverTimestamp(), blocked: [],
   });

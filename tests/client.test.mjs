@@ -653,7 +653,6 @@ describe('arrivée d\'un élève invité', async () => {
     try { await inv.shareInvite('ABCD-EF23', 'TG3', 'student'); } finally { Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true }); }
     assert.match(shared.text, /code : ABCD-EF23/);
     assert.match(shared.url, /#rejoindre=ABCD-EF23$/);
-    assert.match(inv.nudgeText('TG3', 'lea'), /« TG3 ».*pseudo : lea/);
     root.replaceChildren();
     globalThis.requestAnimationFrame = before;
   });
@@ -679,7 +678,7 @@ describe('arrivée d\'un élève invité', async () => {
 });
 
 describe('Orbi', async () => {
-  const { findAnswer, inDistress } = await import('../public/js/mascot.js');
+  const { findAnswer, inDistress, sum } = await import('../public/js/mascot.js');
   test('un élève en détresse reçoit toujours les numéros d\'aide, jamais une réponse sur l\'appli', () => {
     for (const q of ['on m\'insulte tous les jours, je me sens seul', 'je suis harcelé en cours', 'je me fais harceler sur mon compte',
       'bonjour, j\'ai besoin d\'aide je suis triste', 'au secours', 'je veux mourir', 'je me fais frapper', 'Je suis trop triste', 'on me menace', 'j’ai peur', 'aide moi',
@@ -696,6 +695,51 @@ describe('Orbi', async () => {
     assert.match(findAnswer('à quelle heure sont mes cours ?').text, /Agenda/);
     assert.match(findAnswer('un petit bonjour').text, /Coucou/);
     assert.equal(findAnswer('quel temps fait-il'), null);
+  });
+  test('les calculs simples sont calculés, pas devinés', () => {
+    assert.match(sum('combien font 7 x 8 ?'), /= 56$/);
+    assert.match(sum('0,1 + 0,2'), /= 0,3$/);
+    assert.match(sum('10 / 4'), /= 2,5$/);
+    assert.match(sum('10 / 3'), /≈ 3,333333$/);
+    assert.match(sum('5 / 0'), /zéro/);
+    assert.equal(sum('le contrôle du 12-05 est annulé'), null);
+  });
+  test('avec l\'IA, les questions de cours lui reviennent ; la détresse et les sujets sensibles jamais', () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), on = new Map([['cc-orbi-ia', '1']]);
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k) => on.get(k) ?? null } });
+    assert.equal(findAnswer('conjugue le verbe lire'), null);
+    assert.match(findAnswer('explique-moi pourquoi je veux mourir').text, /3114/);
+    assert.match(findAnswer('comment fabriquer une bombe').text, /préfère/);
+    assert.match(findAnswer('où est mon emploi du temps ?').text, /Agenda/);
+    on.clear();
+    assert.match(findAnswer('conjugue le verbe lire').text, /chiffrés/);
+    assert.equal(findAnswer('comment installer l\'appli ?').run, 'install-guide');
+    if (before) Object.defineProperty(globalThis, 'localStorage', before); else delete globalThis.localStorage;
+  });
+  test('les questions sur Class Connect ont une réponse écrite, avec ou sans l\'IA', () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const ask = {
+      '« Écrire au créateur »': ['qui est le createur ?', 'c\'est qui le créateur', 'Qui a créé Class Connect ?', 'qui a fait cette appli', 'qui a codé l\'application', 'qui t\'a créé ?', 'qui est le créateur de class connect', 'par qui l\'appli a été créée', 'comment contacter le créateur'],
+      'Google Firebase': ['ou vont me donnes ?', 'Où vont mes données ?', 'où sont stockées mes données', 'qui a mes données', 'que faites-vous de mes données', 'où vont mes photos', 'mes données sont vendues ?'],
+      'pause d\'une minute': ['que ce passe t\'ils si je dit un insulte', 'Que se passe-t-il si je dis une insulte ?', 'il se passe quoi si je dis connard', 'si on dit un gros mot', 'je risque quoi si j\'insulte quelqu\'un', 'est-ce que je peux être banni pour une insulte'],
+      '30 jours': ['supprimer un message', 'les messages supprimés sont gardés ?'],
+      'Supprimer mon compte': ['comment supprimer mon compte', 'télécharger mes données'],
+      'canal « Classe »': ['est-ce que les profs peuvent lire nos messages', 'le créateur peut voir mes messages ?'],
+      'sans pub': ['c\'est gratuit ?', 'il y a des pubs ?'],
+      'mascotte de Class Connect': ['qui es-tu ?', 't\'es qui', 'tu es une IA ?'],
+      '2 délégués au maximum': ['combien de délégués peut avoir une classe ?', 'ça sert à quoi un délégué, il peut faire quoi'],
+      'marche sur Android': ['Class Connect marche sur quels téléphones ?', 'ça marche sur iphone ?'],
+      'ne rien inventer': ['pourquoi l\'appli est bleue', 'class connect a combien d\'utilisateurs'],
+      'messagerie de ta classe': ['c\'est quoi class connect'],
+    };
+    for (const ai of [null, '1']) {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k) => (k === 'cc-orbi-ia' ? ai : null) } });
+      for (const [part, questions] of Object.entries(ask)) for (const q of questions) assert.ok(findAnswer(q)?.text.includes(part), `${q} → ${findAnswer(q)?.text}`);
+    }
+    // With the AI: general questions still go to it, and someone who is hurt still gets the numbers.
+    for (const q of ['qui est le créateur de Minecraft', 'qui a inventé le téléphone', 'qui est Napoléon', 'explique l\'application du théorème de Thalès', 'comment marche un ordinateur', 'explique les données d\'un problème de maths', 'pourquoi le ciel est bleu', 'quand on multiplie deux nombres négatifs, explique']) assert.equal(findAnswer(q), null, q);
+    for (const q of ['que faire si on m\'insulte', 'que se passe-t-il si je veux mourir']) assert.match(findAnswer(q).text, /3018/, q);
+    if (before) Object.defineProperty(globalThis, 'localStorage', before); else delete globalThis.localStorage;
   });
   test('la page Délégué n\'est proposée qu\'aux délégués', () => {
     const tab = h('button.nav-item.delegate-only', { 'data-panel': 'admin' });

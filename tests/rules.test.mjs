@@ -1,6 +1,7 @@
 // NIVEAUX 2 et 3 — les règles de sécurité Firestore attaquées sur l'émulateur (aucune donnée réelle n'est touchée).
 // Lancer : npm run test:rules   (démarre l'émulateur Firestore automatiquement)
 import { test, describe, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
@@ -1703,16 +1704,66 @@ describe('Deuxième audit (décembre 2026)', () => {
     await assertSucceeds(go('AAAA-AAAA'));
   });
 
-  test('pas encore validé : pas de premier contact privé ni d\'appel, mais répondre est permis', async () => {
+  test('pas encore validé : aucun message privé ni appel, dans aucun sens', async () => {
     await onProbation('pend');
     const pair = (a, b, by) => ({ members: [a, b], last_at: serverTimestamp(), last_by: by, updated_at: serverTimestamp(), blocked: [] });
     const room = (host, to) => ({ host, invited: [host, to], ringing: [to], in: [host], declined: [], video: false, state: 'open',
       rang_at: serverTimestamp(), created_at: serverTimestamp(), updated_at: serverTimestamp() });
     await assertFails(setDoc(c(as('pend'), C1, 'pairs', 'alice_pend'), pair('alice', 'pend', 'pend')));
     await assertFails(setDoc(c(as('pend'), C1, 'rooms', 'r1'), room('pend', 'alice')));
-    await assertSucceeds(setDoc(c(as('alice'), C1, 'pairs', 'alice_pend'), pair('alice', 'pend', 'alice')));
+    await assertFails(setDoc(c(as('alice'), C1, 'pairs', 'alice_pend'), pair('alice', 'pend', 'alice')));
+    // a conversation that exists already: closed too, but blocking stays possible
+    await raw((db) => setDoc(c(db, C1, 'pairs', 'alice_pend'), { ...pair('alice', 'pend', 'alice'), last_at: Timestamp.now(), updated_at: Timestamp.now() }));
+    const answer = () => addDoc(collection(as('pend'), 'classes', C1, 'pairs', 'alice_pend', 'pm'), { user_id: 'pend', ...enc, created_at: serverTimestamp() });
+    await assertFails(answer());
+    await assertSucceeds(updateDoc(c(as('pend'), C1, 'pairs', 'alice_pend'), { blocked: ['pend'], updated_at: serverTimestamp() }));
+    await assertSucceeds(updateDoc(c(as('pend'), C1, 'pairs', 'alice_pend'), { blocked: [], updated_at: serverTimestamp() }));
     await assertSucceeds(setDoc(c(as('alice'), C1, 'rooms', 'r2'), room('alice', 'pend')));
-    await assertSucceeds(addDoc(collection(as('pend'), 'classes', C1, 'pairs', 'alice_pend', 'pm'), { user_id: 'pend', ...enc, created_at: serverTimestamp() }));
+    const join = () => updateDoc(c(as('pend'), C1, 'rooms', 'r2'), { in: ['alice', 'pend'], ringing: [], updated_at: serverTimestamp() });
+    await assertFails(join());
+    await assertSucceeds(updateDoc(user(as('dele'), 'pend'), { probation: deleteField() }));
+    await assertSucceeds(answer());
+    await assertSucceeds(join());
+  });
+
+  test('pas encore validé : discute avec la classe et contacte les délégués, mais ne vote pas et ne publie rien pour la classe', async () => {
+    await onProbation('pend');
+    const counted = (col, id, data) => { const db = as('pend'); const b = writeBatch(db);
+      b.set(c(db, C1, col, id), { by: 'pend', epoch: 1, ...enc, created_at: serverTimestamp(), ...data });
+      b.set(c(db, C1, 'quota', 'pend'), { start: serverTimestamp(), files: 0, posts: 1, file: '', post: `${col}/${id}` }); return b.commit(); };
+    const send = (id, extra = {}, col = 'messages') => { const db = as('pend'); const b = writeBatch(db);
+      b.set(c(db, C1, col, id), { user_id: 'pend', epoch: 1, ...enc, pinned: false, created_at: serverTimestamp(), ...extra });
+      b.set(c(db, C1, 'rate', 'pend'), { last: serverTimestamp(), id: `${col}/${id}` }); return b.commit(); };
+    await raw(async (db) => {
+      await setDoc(c(db, C1, 'messages', 'poll1'), { user_id: 'alice', epoch: 1, ...enc, pinned: false, kind: 'poll', created_at: Timestamp.now() });
+      await setDoc(c(db, C1, 'awards', 'aw1'), { title: 'Le plus drôle', open: true, votes: {}, created_at: Timestamp.now() });
+      await setDoc(c(db, C1, 'org', 'li1'), { kind: 'list', by: 'alice', claims: {}, epoch: 1, ...enc, created_at: Timestamp.now() });
+      await setDoc(c(db, C1, 'surveys', 'su1'), { by: 'dele', open: true, anonymous: false, epoch: 1, ...enc, created_at: Timestamp.now() });
+      await setDoc(c(db, C1, 'proposals', 'pr1'), { status: 'open', yes: 0, no: 0, abstain: 0, author_id: 'dele', deadline: Timestamp.fromMillis(Date.now() + 864e5), created_at: Timestamp.now() });
+    });
+    const vote = () => { const db = as('pend'); const b = writeBatch(db); b.set(c(db, C1, 'proposals', 'pr1', 'votes', 'pend'), { value: 1 }); b.update(c(db, C1, 'proposals', 'pr1'), { yes: increment(1) }); return b.commit(); };
+    const important = {
+      'proposition': vote,
+      'sondage du chat': () => updateDoc(c(as('pend'), C1, 'messages', 'poll1'), { 'votes.pend': 1 }),
+      'trophée': () => updateDoc(c(as('pend'), C1, 'awards', 'aw1'), { 'votes.pend': 'alice' }),
+      'liste': () => updateDoc(c(as('pend'), C1, 'org', 'li1'), { 'claims.pend': [1] }),
+      'questionnaire': () => setDoc(c(as('pend'), C1, 'surveys', 'su1', 'answers', 'pend'), { epoch: 1, ...enc, created_at: serverTimestamp() }),
+      'devoir': () => counted('homework', 'h1', { due: '2027-01-10' }),
+      'alerte': () => counted('alerts', 'a1', { kind: 'absent', slot_id: 's1', date: '2027-01-10' }),
+      'cagnotte': () => counted('org', 'k1', { kind: 'kitty' }),
+      'autocollant': () => counted('stickers', 's1', {}),
+    };
+    for (const [name, run] of Object.entries(important)) await assertFails(run()).catch(() => assert.fail(`permis avant validation : ${name}`));
+    await assertFails(send('p1', { kind: 'poll' }));
+    await assertFails(send('p2', { kind: 'alert' }, 'announcements'));
+    await assertSucceeds(send('ok1'));   // discuter : oui
+    await assertSucceeds(updateDoc(c(as('pend'), C1, 'messages', 'poll1'), { 'reactions.pend': '👍' }));
+    // validé : tout s'ouvre
+    await assertSucceeds(updateDoc(user(as('dele'), 'pend'), { probation: deleteField() }));
+    for (const [name, run] of Object.entries(important)) {
+      await raw((db) => deleteDoc(c(db, C1, 'quota', 'pend')));
+      await assertSucceeds(run()).catch((e) => assert.fail(`refusé après validation : ${name} (${e.message.slice(0, 200)})`));
+    }
   });
 
   test('anti-spam : le document de limitation nomme le message qu\'il autorise', async () => {

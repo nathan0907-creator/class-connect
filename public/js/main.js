@@ -11,7 +11,7 @@ import { startModeration, stopModeration } from './moderation.js';
 import { initStudy, startStudy, stopStudy } from './study.js';
 import { initCouncil, startCouncil, stopCouncil } from './council.js';
 import {
-  captureInvite, pendingInvite, invitedNow, clearInvite, readCode, CODE_RE, unknownCode, joinFailure, showInvite, nudgeDelegate,
+  captureInvite, pendingInvite, invitedNow, clearInvite, readCode, CODE_RE, unknownCode, joinFailure, showInvite,
 } from './invite.js';
 import { initTimetable, startSlots, stopSlots } from './timetable.js';
 import { initVotes, startProposals, stopProposals } from './votes.js';
@@ -288,7 +288,6 @@ function bindClassForms() {
     toggle.setAttribute('aria-expanded', String(open));
     if (open) { create.elements.name.focus({ preventScroll: true }); create.scrollIntoView({ block: 'nearest' }); }
   });
-  $('[data-action="nudge"]').addEventListener('click', () => nudgeDelegate(state.cls?.name, state.me?.display_name));
   $('[data-action="invite-class"]').addEventListener('click', () => {
     if (isDelegate() && state.cls?.invite_code) showInvite(state.cls.invite_code, state.cls.name, 'student');
   });
@@ -416,6 +415,10 @@ function watchMe() {
         toast({ delegate: 'Tu es maintenant délégué ⭐', deputy: 'Tu es maintenant suppléant ☆', student: 'Tu es maintenant élève (sans rôle particulier)' }[after.role] || 'Ton rôle a changé');
       }
       route();
+    } else if (before.probation && !after.probation && after.status === 'active') {
+      toast('Un délégué t\'a validé ✅ Tu peux voter, écrire en privé et lire les anciens messages.', 'success', 9000);
+      state.space?.celebrate?.();
+      route();   // private messages and calls start now
     } else if (!!before.trusted !== !!after.trusted) {
       fillIdentity();
       toast(after.trusted ? 'Tu peux maintenant publier des cours pour l\'IA 📚' : 'Tu ne peux plus publier de cours');

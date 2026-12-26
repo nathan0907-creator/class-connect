@@ -4,7 +4,7 @@ import {
   query, orderBy, limit, where, getDocs, deleteDoc, doc, updateDoc, deleteField, serverTimestamp, Timestamp, writeBatch,
 } from 'firebase/firestore';
 import { db, sub, plain } from './fb.js';
-import { state, emit, memberName, CHANNELS, channelsFor, canAnnounce } from './state.js';
+import { state, emit, memberName, CHANNELS, channelsFor, canAnnounce, onTrial, NOT_YET, mustBeValidated } from './state.js';
 import { h, icon, modal, toast, toastError, fmtTime, fmtDay, confirmDialog } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
 import { createCounted } from './quota.js';
@@ -63,6 +63,7 @@ export function openPollForm({ wyr = false } = {}) {
     actions: [
       { label: 'Annuler' },
       { label: 'Publier', variant: 'btn-primary', onClick: async () => {
+        mustBeValidated();
         const options = [...opts.children].map((i) => i.value.trim()).filter(Boolean);
         if (q.value.trim().length < 2) throw new Error('Écris la question');
         if (options.length < 2) throw new Error('Il faut au moins 2 réponses');
@@ -91,6 +92,7 @@ export function renderPoll(row, p) {
 }
 
 function vote(row, i, mine) {
+  if (onTrial()) return toast(NOT_YET, 'info', 7000);
   updateDoc(doc(sub(state.cls.id, row.channel), row.id), { [`votes.${state.me.id}`]: mine === i ? deleteField() : i })
     // XP for a first vote only, not on my own poll (key: the poll, so changing or re-casting a vote earns nothing).
     .then(() => { if (mine == null) emit('activity', { type: 'votes', key: row.id, own: row.user_id === state.me.id }); })

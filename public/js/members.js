@@ -1,7 +1,7 @@
 import { doc, collection, getDoc, getDocs, query, where, updateDoc, writeBatch, deleteDoc, deleteField, Timestamp } from 'firebase/firestore';
 import { reauthenticateWithCredential, EmailAuthProvider, deleteUser } from 'firebase/auth';
 import { auth, db, sub, classRef, userRef, saltEmail, isSynthetic } from './fb.js';
-import { state, on, emit, isDelegate, isTeacher, MAX_DELEGATES, wipeLocalDrafts } from './state.js';
+import { state, on, emit, isDelegate, isTeacher, MAX_DELEGATES, wipeLocalDrafts, onTrial } from './state.js';
 import { stopPush } from './notify.js';
 import { forgetPasskey } from './passkey.js';
 import { stopDevice } from './security.js';
@@ -12,7 +12,7 @@ import { reportsCard, openReportsCount } from './moderation.js';
 import { showInvite, shareInvite } from './invite.js';
 import { adminCards, muteButton, actingButton, log } from './admin.js';
 import { realName, sortName, showProfile, openProfileEditor, openRealNameEditor, eraseProfileOps, statusOf, isBirthday } from './profiles.js';
-import { $, $$, h, icon, avatar, modal, toast, toastError, confirmDialog, enableTilt, busy } from './ui.js';
+import { $, $$, h, icon, avatar, modal, toast, toastError, confirmDialog, enableTilt, busy, popupTurn } from './ui.js';
 import { mustPass } from './guard.js';
 import { erasePetOps } from './pets.js';
 
@@ -20,7 +20,7 @@ export function initMembers() {
   $$('[data-action="leave"]').forEach((b) => b.addEventListener('click', leave));
   $$('[data-action="delete-account"]').forEach((b) => b.addEventListener('click', deleteAccount));
   $$('[data-action="export-data"]').forEach((b) => b.addEventListener('click', exportMyData));
-  on('members', () => { renderMembers(); renderAdmin(); queueAdmit(); announceArrivals(); });
+  on('members', () => { renderMembers(); renderAdmin(); queueAdmit(); announceArrivals(); askWho(); trialBanner(); });
   on('profiles', () => { renderMembers(); renderAdmin(); });
   $$('[data-action="edit-profile"]').forEach((b) => b.addEventListener('click', openProfileEditor));
   on('presence', renderMembers);
@@ -158,7 +158,7 @@ function roleBadge(m) {
   if (m.role === 'teacher') return h('span.role-badge.teacher', m.principal ? '🎓 Prof principal' : '🎓 Professeur');
   if (m.role === 'delegate') return h('span.role-badge', '★ Délégué');
   if (m.role === 'deputy') return h('span.role-badge.deputy', '☆ Suppléant');
-  if (m.probation) return h('span.role-badge.probation', { title: 'Admis avec le code : ne voit pas encore les anciens messages' }, '🕒 À valider');
+  if (m.probation) return h('span.role-badge.probation', { title: 'Entré avec le code, pas encore validé par un délégué' }, '🕒 À valider');
   if (m.trusted) return h('span.role-badge.trusted', '✓ Confiance');
   return h('span.role-badge.student', 'Élève');
 }
@@ -346,7 +346,7 @@ function renderAdmin() {
 
   const invite = h('div.admin-card.card.tilt.span-2',
     h('h3', icon('rocket'), ' Invitations'),
-    h('p.muted', 'Un élève qui entre avec le code est admis dès qu\'un délégué a l\'appli ouverte, et toute la classe est prévenue. Avant ta validation, il ne lit pas les anciens messages et ne peut ni écrire en privé ni appeler en premier. Les professeurs attendent toujours ton accord : vérifie leur identité en vrai.'),
+    h('p.muted', 'Dis le code en vrai ou montre le QR code : pas besoin d\'une autre appli. L\'élève entre dès qu\'un délégué a l\'appli ouverte, et tu le valides quand il t\'a dit que c\'est bien lui. Avant, il peut discuter dans la classe, mais pas lire les anciens messages, voter, publier ni écrire en privé. Les professeurs attendent toujours ton accord : vérifie leur identité en vrai.'),
     admitSwitch(),
     h('div.invite-grid',
       codeBlock('Code élèves', 'invite_code', 'student', 'À partager avec tes camarades.'),
@@ -364,12 +364,8 @@ function renderAdmin() {
   const prob = active().filter((m) => m.probation);
   const probationCard = prob.length ? h('div.admin-card.card.tilt.span-2',
     h('h3', '🕒 Nouveaux à valider ', h('b.count', prob.length)),
-    h('p.muted', 'Admis avec le code : ils lisent les nouveaux messages, pas les anciens. Valide-les quand tu es sûr que ce sont bien des élèves de la classe.'),
-    h('div.pending-list', prob.map((m) => h('div.pending-item',
-      avatar(m, 40),
-      h('div.pi-info', h('b', m.display_name), h('small', '@' + m.username)),
-      h('button.btn.btn-sm.btn-ghost', { onclick: () => removeMember(m, true) }, 'Exclure'),
-      h('button.btn.btn-sm.btn-primary', { onclick: (e) => validate(m, e.currentTarget) }, h('span', 'Valider')))))) : null;
+    h('p.muted', 'Ils discutent déjà avec la classe, mais ne peuvent ni lire les anciens messages, ni voter, ni publier, ni écrire en privé. Valide-les quand ils t\'ont dit en vrai que c\'est bien eux.'),
+    h('div.pending-list', prob.map((m) => newcomerRow(m)))) : null;
 
   const others = active().filter((m) => m.id !== state.me.id);
   const all = active();
@@ -386,7 +382,7 @@ function renderAdmin() {
     others.length ? h('div.crew-list', others.map((m) => h('div.crew-item',
       avatar(m, 34),
       h('div.pi-info', h('b', m.display_name), roleBadge(m)),
-      m.role === 'teacher'
+      m.probation ? h('small.muted', 'À valider d\'abord') : m.role === 'teacher'
         ? [
             h(`button.btn.btn-sm.${m.principal ? 'btn-ghost' : 'btn-primary'}`, { onclick: () => togglePrincipal(m) },
               h('span', m.principal ? 'Retirer prof principal' : 'Nommer prof principal')),
@@ -613,8 +609,9 @@ export async function validate(m, btn) {
     const have = new Set((await getDocs(query(sub(state.cls.id, 'shares'), where('user_id', '==', m.id)))).docs.map((d) => d.data().epoch));
     const shares = (await sharesFor(m.id, m.public_key)).filter((s) => !have.has(s.epoch));
     await writeShares(shares);
-    toast(`${m.display_name} est validé : il peut lire tout l'historique ✅`, 'success');
-  } catch (err) { toastError(err); busy(btn, false); }
+    toast(`${m.display_name} est validé·e ✅`, 'success');
+    return true;
+  } catch (err) { toastError(err); busy(btn, false); return false; }
 }
 
 /** Everybody is told when someone arrives (also the ones who were away: shown at their next visit). */
@@ -632,8 +629,52 @@ function announceArrivals() {
     toast(m.probation ? `👋 ${m.display_name} vient de rejoindre la classe (pas encore validé·e par un délégué)` : `👋 ${m.display_name} a rejoint la classe`, 'info', 9000);
   }
   if (fresh.length || now.length !== seen.length) { try { localStorage.setItem(key, JSON.stringify(now)); } catch { /* ignore */ } }
-  if (state.me.probation && !sessionStorage.getItem('cc-probation-told')) {
-    sessionStorage.setItem('cc-probation-told', '1');
-    toast('Bienvenue ! Tu lis les nouveaux messages. Les anciens s\'afficheront quand un délégué t\'aura validé.', 'info', 10000);
-  }
+}
+
+const newcomerRow = (m, done) => {
+  const row = h('div.pending-item', avatar(m, 40),
+    h('div.pi-info', h('b', m.display_name), h('small', '@' + m.username)),
+    h('button.btn.btn-sm.btn-ghost', { type: 'button', onclick: () => { done?.(); removeMember(m, true); } }, 'Exclure'),
+    h('button.btn.btn-sm.btn-primary', { type: 'button', onclick: async (e) => { if (await validate(m, e.currentTarget)) done?.(row); } }, h('span', 'Valider')));
+  return row;
+};
+
+/** Delegates: « is it really them? », once per newcomer, as soon as the screen is free. The list stays in Classe → Délégué. */
+let asking = false;
+async function askWho() {
+  if (asking || !isDelegate() || !state.cls) return;
+  const cid = state.cls.id;
+  const key = `cc-who-${cid}`;
+  let asked = [];
+  try { asked = JSON.parse(localStorage.getItem(key)) || []; } catch { /* ignore */ }
+  const fresh = () => active().filter((m) => m.probation && !asked.includes(m.id));
+  if (!fresh().length) return;
+  asking = true;
+  try { await popupTurn(4); } finally { asking = false; }
+  const list = state.cls?.id === cid && isDelegate() ? fresh() : [];
+  if (!list.length) return;
+  try { localStorage.setItem(key, JSON.stringify(active().filter((m) => m.probation).map((m) => m.id))); } catch { /* ignore */ }
+  let left = list.length;
+  const many = list.length > 1;
+  const m = modal({
+    title: many ? `👋 ${list.length} nouveaux dans la classe` : `👋 ${list[0].display_name} vient d'entrer`,
+    body: h('div.form-stack',
+      h('p', many ? 'Est-ce que ce sont bien eux ? Demande-leur en vrai, puis valide.' : 'Est-ce que c\'est bien cette personne ? Demande-lui en vrai, puis valide.'),
+      h('div.pending-list', list.map((x) => newcomerRow(x, (row) => { if (!row) return m.close(); row.replaceWith(h('div.pending-item', h('b', `✅ ${x.display_name}`))); if (!--left) m.close(); }))),
+      h('p.hint', 'En attendant, pas d\'anciens messages, de votes ni de messages privés. Tu peux le faire plus tard dans Classe → Délégué.')),
+    actions: [{ label: 'Plus tard' }],
+  });
+}
+
+/** Newcomers: what they can do already, and who to talk to, above the chat until they are validated. */
+function trialBanner() {
+  const tabs = $('#panel-chat .channel-tabs');
+  if (!tabs) return;
+  const old = $('.trial-banner');
+  if (!onTrial()) { old?.remove(); return; }
+  const names = active().filter((m) => m.role === 'delegate').map((m) => m.display_name);
+  const next = h('div.trial-banner', { role: 'status' }, h('span', '👋'),
+    h('span', h('b', `Dis en vrai à ${names.length ? names.join(' ou ') : 'un délégué'} que c'est bien toi.`),
+      ' Tu peux déjà discuter ici. Après validation : anciens messages, votes et messages privés.'));
+  if (old) old.replaceWith(next); else tabs.after(next);
 }

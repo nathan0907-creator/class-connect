@@ -5,7 +5,7 @@ import {
   serverTimestamp, Timestamp,
 } from 'firebase/firestore';
 import { db, sub, plain } from './fb.js';
-import { state, on, emit, isDelegate, isTeacher, isDeputy, memberName } from './state.js';
+import { state, on, emit, isDelegate, isTeacher, isDeputy, memberName, onTrial, NOT_YET, mustBeValidated } from './state.js';
 import { h, modal, toast, toastError, confirmDialog, fmtDay, fmtTime, avatar } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
 import { createCounted } from './quota.js';
@@ -80,6 +80,7 @@ function openLists() {
         const who = whoHas(i);
         return h(`li${who.length ? '.taken' : ''}`, h('span', x), h('small', who.length ? `✅ ${who.map(memberName).join(', ')}` : 'personne pour l\'instant'),
           h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: () => {
+            if (onTrial()) return toast(NOT_YET, 'info', 7000);
             const next = mine.includes(i) ? mine.filter((n) => n !== i) : [...mine, i].slice(0, 20);
             updateDoc(doc(col('org'), it.id), { [`claims.${state.me.id}`]: next }).catch(toastError);
           } }, mine.includes(i) ? 'Je n\'apporte plus' : 'Je l\'apporte'));
@@ -336,6 +337,7 @@ function answerSurvey(r, s) {
       h('p.hint', '🤖 L\'auteur ou un délégué peut demander un résumé des réponses, sans les noms, à l\'IA Gemini de Google : n\'écris rien de trop personnel.'),
       qs.map((q, i) => h('div.field', h('span', shown(q.text, 200)), inputs[i]))),
     actions: [{ label: 'Annuler' }, { label: 'Envoyer', variant: 'btn-primary', onClick: async () => {
+      mustBeValidated();
       const answers = qs.map((q, i) => (q.type === 'scale' ? Number(inputs[i].querySelector('.active')?.dataset.v || 0) : inputs[i].value.trim()));
       await mustPass(answers.filter((a) => typeof a === 'string'));
       const ref = r.anonymous ? doc(sub(state.cls.id, 'surveys', r.id, 'answers')) : doc(sub(state.cls.id, 'surveys', r.id, 'answers'), state.me.id);

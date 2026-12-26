@@ -84,10 +84,6 @@ async function shareText({ text, url }, what) {
   await copy(`${text} ${url}`, what);
 }
 
-/** Message a waiting pupil sends to the delegate (admission needs a delegate's app to be open). */
-export const nudgeText = (className, pseudo) => `J'ai demandé à rejoindre ${className ? `« ${className} »` : 'la classe'} sur Class Connect (pseudo : ${pseudo}). Ouvre l'appli pour m'accepter 🙂`;
-export const nudgeDelegate = (className, pseudo) => shareText({ text: nudgeText(className, pseudo), url: siteUrl() }, 'Message');
-
 export function shareInvite(code, className, role) {
   const url = inviteLink(code);
   const text = role === 'teacher'
@@ -103,8 +99,8 @@ export async function showInvite(code, className, role, { created = false } = {}
   const body = h('div.invite-modal',
     h('p.muted', role === 'teacher'
       ? 'Lien réservé aux professeurs : ne le partage pas avec les élèves.'
-      : created ? 'Il ne manque plus que tes camarades ! Donne ce code, montre le QR code ou partage le lien.'
-        : 'Donne ce code, montre le QR code ou partage le lien : tes camarades arrivent directement dans la classe.'),
+      : created ? 'Il ne manque plus que tes camarades ! Dis-leur ce code en vrai, ou montre-leur le QR code.'
+        : 'Dis ce code en vrai, ou montre le QR code. Tes camarades entrent tout de suite, puis tu les valides quand tu sais que c\'est bien eux.'),
     h(`div.invite-code${role === 'teacher' ? '.teacher' : ''}`, { 'aria-label': `Code d'invitation : ${code}` }, code),
     h('div.qr-wrap', canvas),
     h('div.invite-link', h('code', url)),

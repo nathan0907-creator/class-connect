@@ -1,18 +1,22 @@
 // Installable app: service worker registration + an install invitation shown at every start until the app is installed
 // (once in the class only: before that, the pupil has an account to create and a code to send).
 import { on } from './state.js';
-import { $$, h, icon, modal, toast, popupTurn } from './ui.js';
+import { $$, h, icon, toast, popupTurn } from './ui.js';
+import { showInstallGuide } from './install-guide.js';
 
 const INSTALLED = 'cc-installed';
+const ASKED = 'cc-install-asked';   // Android without the browser's own offer: explained once a day at most
 const JUST_MOVED = 'cc-just-moved';   // everything has just come from the old address (transfert.js)
 let deferred = null;   // Chrome / Edge / Samsung "beforeinstallprompt" event
 let banner = null;
 
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = () => /android/i.test(navigator.userAgent);
 const remember = (v) => { try { localStorage.setItem(INSTALLED, v); } catch { /* ignore */ } };
 
 export function initInstall() {
+  on('install-guide', () => installFromButton());   // asked to Orbi
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').then(keepUpToDate).catch((err) => console.warn('Service worker', err));
   }
@@ -38,37 +42,44 @@ export function initInstall() {
   });
   // Safari (iPhone / iPad) has no install button: explain how to do it by hand.
   // The installed app has its own storage there: installing before joining would lose the invitation.
-  on('app-ready', offerInstall);
+  // Android: the browser's offer often doesn't come. Given a few seconds, then the way to do it by hand is shown.
+  on('app-ready', () => { offerInstall(); if (isAndroid()) setTimeout(offerInstall, 8000); });
 }
 
 const justMoved = () => { try { return localStorage.getItem(JUST_MOVED) === '1'; } catch { return false; } };
 const inClass = () => document.body.dataset.view === 'app';
+const byHand = () => {
+  if (isIOS()) return true;
+  try { return isAndroid() && localStorage.getItem(INSTALLED) !== '1' && localStorage.getItem(ASKED) !== new Date().toDateString(); } catch { return false; }
+};
 let waiting = false;
-/** The banner comes last, once the other windows are closed. */
+let ready = false;
+/** The banner comes last, once the other windows are closed; right after the move, the guide comes first. */
 async function offerInstall() {
-  if (waiting || banner || !inClass() || !(deferred || isIOS() || justMoved())) return;
+  const early = isAndroid() && !ready;   // first call: the browser may still make its own offer
+  ready = true;
+  if (waiting || banner || !inClass() || !(deferred || justMoved() || (!early && byHand()))) return;
   waiting = true;
   await popupTurn(justMoved() ? 0.2 : 9);
   waiting = false;
-  showBanner();
+  if (standalone() || !inClass()) return;
+  if (justMoved()) {
+    showInstallGuide({ moved: true, install: deferred && install, onClose: () => { try { localStorage.removeItem(JUST_MOVED); } catch { /* ignore */ } } });
+  } else showBanner();
 }
 
 function showBanner() {
-  if (banner || standalone() || !inClass()) return;
-  const ios = !deferred && isIOS();
-  const moved = justMoved();
-  if (!deferred && !ios && !moved) return;
-  banner = h(`aside.install-banner${moved ? '.first' : ''}`, { role: 'dialog', 'aria-label': 'Installer l\'application' },
+  if (banner || standalone() || !inClass() || !(deferred || byHand())) return;
+  if (!deferred) try { localStorage.setItem(ASKED, new Date().toDateString()); } catch { /* ignore */ }
+  banner = h('aside.install-banner', { role: 'dialog', 'aria-label': 'Installer l\'application' },
     h('div.install-icon', h('img', { src: 'img/icon-192-v2.png', alt: '', width: 44, height: 44 })),
     h('div.install-text',
-      h('b', moved ? 'Tout est arrivé ! Installe la nouvelle appli' : 'Installe Class Connect'),
-      moved ? h('span', ios ? 'L\'appli installée te demandera ton mot de passe une fois. Garde l\'ancienne icône jusque-là. Mot de passe oublié ? Ici, dans Safari, tu restes connecté.' : 'Ensuite, supprime l\'ancienne icône et réactive les notifications.') : null,
-      ios
-        ? h('span', 'Dans Safari, touche Partager (le carré avec une flèche ↑) puis « Sur l\'écran d\'accueil » : appli plein écran, hors ligne et notifications même fermée.')
-        : moved ? null : h('span', 'Ouvre la classe en un geste, même hors ligne, et reçois les messages même quand l\'appli est fermée.')),
+      h('b', 'Installe Class Connect'),
+      h('span', 'Ouvre la classe en un geste, même hors ligne, et reçois les messages même quand l\'appli est fermée.')),
     h('div.install-actions',
-      ios ? null : h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: () => (deferred ? install() : (hideBanner(), installFromButton())) }, icon('plus'), h('span', 'Installer')),
-      h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: hideBanner }, ios ? 'OK' : 'Plus tard')));
+      deferred ? h('button.btn.btn-primary.btn-sm', { type: 'button', onclick: install }, icon('plus'), h('span', 'Installer')) : null,
+      h(`button.btn.btn-sm.${deferred ? 'btn-ghost' : 'btn-primary'}`, { type: 'button', onclick: () => { hideBanner(); installGuide(); } }, 'Comment faire ?'),
+      h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: hideBanner }, 'Plus tard')));
   document.body.append(banner);
   requestAnimationFrame(() => banner.classList.add('in'));
 }
@@ -77,29 +88,15 @@ function hideBanner() {
   if (!banner) return;
   const b = banner;
   banner = null;
-  try { localStorage.removeItem(JUST_MOVED); } catch { /* ignore */ }
   b.classList.remove('in');
   setTimeout(() => b.remove(), 400);
 }
 
-/** The browser's own install prompt when available, otherwise step-by-step instructions for this device. */
+const installGuide = () => showInstallGuide({ install: deferred && install });
+/** « Installer l'application »: the demo, with the browser's own install button when there is one. */
 function installFromButton() {
   if (standalone()) return toast('L\'application est déjà installée 🚀');
-  if (deferred) return install();
-  const ios = isIOS();
-  const android = /android/i.test(navigator.userAgent);
-  const steps = ios
-    ? ['Ouvre ce site dans Safari (pas dans une autre appli).', 'Touche Partager : le carré avec une flèche ↑ en bas de l\'écran.', 'Choisis « Sur l\'écran d\'accueil », puis « Ajouter ».']
-    : android
-      ? ['Touche le menu ⋮ en haut à droite de Chrome.', 'Choisis « Installer l\'application » (ou « Ajouter à l\'écran d\'accueil »).', 'Confirme avec « Installer ».']
-      : ['Dans Chrome ou Edge, clique sur l\'icône d\'installation ⊕ à droite de la barre d\'adresse.', 'Ou ouvre le menu ⋮ puis « Installer Class Connect… ».', 'Firefox ne sait pas installer d\'applis : utilise Chrome ou Edge.'];
-  modal({
-    title: '📲 Installer l\'application',
-    body: h('div',
-      h('p.muted', 'Une fois installée, Class Connect s\'ouvre en plein écran depuis ton écran d\'accueil, marche hors ligne et peut te notifier même fermée.'),
-      h('ol.guide-steps', steps.map((s, i) => h('li.guide-step', h('span.guide-num', String(i + 1)), h('div', h('p', s)))))),
-    actions: [{ label: 'Compris !', variant: 'btn-primary' }],
-  });
+  installGuide();
 }
 
 async function install() {

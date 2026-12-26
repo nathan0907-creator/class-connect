@@ -52,6 +52,8 @@ const MUTANTS = [
   ['2e audit : plusieurs messages pour une seule limite', "&& r.get('id', id) == id;", ';', 'Deuxième audit'],
   ['2e audit : liste des fichiers', "allow get: if isActiveMember(cid);\n        allow list: if false;", 'allow read: if isActiveMember(cid);', 'Deuxième audit'],
   ['2e audit : contact privé avant validation', "me().get('probation', false) != true; }", 'true; }', 'Deuxième audit'],
+  ['arrivée : un nouveau non validé vote', "isStudent(cid) && settled() && validVote()\n            && exists", 'isStudent(cid) && validVote()\n            && exists', 'Deuxième audit'],
+  ['arrivée : un nouveau non validé publie pour la classe', 'function validated(cid) { return isActiveMember(cid) && settled(); }', 'function validated(cid) { return isActiveMember(cid); }', 'Deuxième audit'],
   ['2e audit : réécrire en sourdine', "'edited_at']) && notMuted()", "'edited_at'])", 'Deuxième audit'],
   ['2e audit : remplacement préparé à la création', 'notPrincipal(request.resource.data) && cleared(request.resource.data)', 'notPrincipal(request.resource.data)', 'Deuxième audit'],
   ['2e audit : remplacement trop long repris', "a.role != 'deputy' || !(a.get", "true || !(a.get", 'Deuxième audit'],

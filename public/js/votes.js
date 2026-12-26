@@ -1,6 +1,6 @@
 import { onSnapshot, query, orderBy, limit, doc, getDoc, deleteDoc, writeBatch, increment, serverTimestamp } from 'firebase/firestore';
 import { db, sub, plain } from './fb.js';
-import { state, on, isDelegate, memberName } from './state.js';
+import { state, on, isDelegate, memberName, mustBeValidated } from './state.js';
 import { slots, openSlotForm } from './timetable.js';
 import { $, $$, h, icon, avatar, toast, toastError, confirmDialog, fmtRemaining, fmtDay, DAYS, enableTilt } from './ui.js';
 
@@ -130,6 +130,7 @@ async function castVote(p, value) {
   const old = myVotes.get(p.id);
   if (old === value) return;
   try {
+    mustBeValidated();
     // The vote and the public tally change together; the security rules check they match.
     const batch = writeBatch(db);
     batch.set(doc(proposalRef(p.id), 'votes', state.me.id), { value });

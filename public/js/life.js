@@ -5,7 +5,7 @@ import {
   serverTimestamp, Timestamp, deleteField,
 } from 'firebase/firestore';
 import { db, sub, plain } from './fb.js';
-import { state, on, emit, isDelegate, memberName } from './state.js';
+import { state, on, emit, isDelegate, memberName, mustBeValidated } from './state.js';
 import { $, h, modal, toast, toastError, avatar, confirmDialog, fmtDay, isSafeAvatar } from './ui.js';
 import { seal, unseal, txt } from './vault.js';
 import { createCounted } from './quota.js';
@@ -233,6 +233,7 @@ async function openCapsules() {
         if (text.value.trim().length < 3) return toast('Écris ton message', 'error');
         if (!(at > Date.now() + 864e5)) return toast('Choisis une date dans plus d\'un jour', 'error');
         try {
+          mustBeValidated();
           await mustPass(text.value.trim());
           const ref = doc(col('capsules'));
           const batch = writeBatch(db);
@@ -354,7 +355,7 @@ async function openAwards() {
       for (const v of Object.values(a.votes || {})) counts.set(v, (counts.get(v) || 0) + 1);
       const ranking = [...counts].sort((x, y) => y[1] - x[1]).slice(0, 3);
       const select = h('select', { 'aria-label': a.title, onchange: async (e) => {
-        try { await updateDoc(doc(col('awards'), a.id), { [`votes.${state.me.id}`]: e.target.value || deleteField() }); toast('Vote enregistré 🗳️'); }
+        try { mustBeValidated(); await updateDoc(doc(col('awards'), a.id), { [`votes.${state.me.id}`]: e.target.value || deleteField() }); toast('Vote enregistré 🗳️'); }
         catch (err) { toastError(err); }
       } }, h('option', { value: '' }, '— Mon vote —'), members.filter((x) => x.id !== state.me.id).map((x) => h('option', { value: x.id, selected: a.votes?.[state.me.id] === x.id }, x.display_name)));
       return h('div.post.award', h('b', `🏅 ${shown(a.title, 60)}`),

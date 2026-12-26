@@ -4,13 +4,14 @@
 // each side checks who it talks to. Nobody is forced: this app keeps working for those who stay, or when it fails.
 import { FIREBASE_CONFIG, MOVE_OPEN, NEW_SITE, OLD_SITE } from './config.js';
 import { $$, h, confirmDialog, toast } from './ui.js';
+import { showInstallGuide } from './install-guide.js';
 
 const AUTH_DB = 'firebaseLocalStorageDb', AUTH_STORE = 'firebaseLocalStorage';
 const KEYS_DB = 'classconnect', KEYS_STORE = 'keys';
 const STAYED = 'cc-stay', MOVED = 'cc-moved';
 const ASK_AGAIN = 7 * 24 * 3600e3;   // someone who stays is asked again a week later
 // Tied to this address (quick login, notifications, install state): meaningless on the other one.
-const HERE_ONLY = new Set(['cc-passkey', 'cc-push-doc', 'cc-installed', STAYED, MOVED]);
+const HERE_ONLY = new Set(['cc-passkey', 'cc-push-doc', 'cc-installed', 'cc-install-asked', 'cc-orbi-ia', 'cc-orbi-essai', STAYED, MOVED]);
 
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const set = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private browsing */ } };
@@ -268,7 +269,8 @@ export async function moveOut({ show, box, flush, stopPush, clearOfflineData }) 
       h('span.move-icon', { 'aria-hidden': 'true' }, '📦'),
       h('h2', { id: 'moved-title' }, 'Class Connect a une nouvelle appli'),
       h('p', h('b', new URL(target()).host)),
-      go, note, stay);
+      go, note, stay,
+      h('button.link-btn', { type: 'button', onclick: () => showInstallGuide({ before: true }) }, '▶ Voir comment l\'installer (Android, iPhone)'));
     show('moved');
     go.focus({ preventScroll: true });
   });

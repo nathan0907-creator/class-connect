@@ -27,6 +27,8 @@ await build({ ...common, entryPoints: { relais: path.join(js, 'relais.js') }, ou
 // The legal pages only load the cookie banner (js/consent.js): its own small bundle, same name.
 // The page that receives the session from the old address (js/transfert.js).
 await build({ ...common, entryPoints: { transfert: path.join(js, 'transfert.js') }, outdir: out });
+// Orbi's AI runs in its own worker (js/orbi-brain.js).
+await build({ ...common, entryPoints: { 'orbi-brain': path.join(js, 'orbi-brain.js') }, outdir: out });
 await build({ ...common, entryPoints: { consent: path.join(js, 'consent.js') }, outdir: out });
 
 // Swap the sources for the bundles in the files about to be published.

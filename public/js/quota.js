@@ -4,12 +4,15 @@
 // a new 24 h window is tried, which the rules only accept once the last one is over.
 import { writeBatch, increment, serverTimestamp } from 'firebase/firestore';
 import { db, sub } from './fb.js';
-import { state } from './state.js';
+import { state, mustBeValidated } from './state.js';
 
 const DENIED = ['permission-denied', 'not-found'];
 
+// Not for someone a delegate hasn't validated yet (the rules refuse it too).
+const FOR_THE_CLASS = ['homework', 'alerts', 'org', 'stickers'];
 /** Creates one document of a counted collection (`ref` = a document reference of the class). Returns `ref`. */
 export async function createCounted(ref, data) {
+  if (FOR_THE_CLASS.includes(ref.parent.id)) mustBeValidated();
   const file = ref.parent.id === 'chunks';
   const name = file ? ref.id : `${ref.parent.id}/${ref.id}`;
   const quota = sub(state.cls.id, 'quota', state.me.id);

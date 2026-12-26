@@ -7,12 +7,12 @@
 // 🤖 Les images reçues sont vérifiées sur l'appareil (même modèle que pour les photos) : contenu explicite masqué.
 import { doc, setDoc, updateDoc, onSnapshot, query, where, serverTimestamp, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { sub, plain } from './fb.js';
-import { state, memberName } from './state.js';
+import { state, memberName, onTrial, NOT_YET } from './state.js';
 import { encryptJSON, decryptJSON } from './crypto.js';
 import { h, icon, avatar, toast, toastError, modal } from './ui.js';
 import { notify } from './notify.js';
 import { explicitFrame, moderationStatus } from './modbot.js';
-import { pairId, pairKeyFor, logCall, blockedWith, classmateList, isOnline, NOT_YET } from './pm.js';
+import { pairId, pairKeyFor, logCall, blockedWith, classmateList, isOnline, notYet } from './pm.js';
 
 const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const RING_MS = 40000;
@@ -169,7 +169,7 @@ async function tuneSenders(p) {
 // ------------------------------------------------------------ incoming calls (listened to as long as you're signed in)
 export function startCalls() {
   unsubIncoming?.(); unsubIncoming = null;   // (re)started when rights change: an ongoing call keeps going
-  if (!supported() || !state.me || state.me.role === 'teacher') return;
+  if (!supported() || !state.me || state.me.role === 'teacher' || onTrial()) return;
   for (const ev of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(ev, unlockAudio, { capture: true, passive: true });
   const q = query(sub(state.cls.id, 'rooms'), where('ringing', 'array-contains', me()));
   unsubIncoming = onSnapshot(q, (snap) => {
@@ -276,9 +276,10 @@ export async function startCall(ids, video) {
   if (s) return toast('Tu es déjà en appel');
   if (!supported()) return toast('Ton navigateur ne permet pas les appels', 'error');
   if (!ids.length) return;
-  if (state.me.probation) return toast(NOT_YET, 'info', 7000);
+  if (onTrial()) return toast(NOT_YET, 'info', 7000);
   if (ids.length > MAX_IN_CALL - 1) return toast(`${MAX_IN_CALL} personnes au plus dans un appel`, 'error');
   for (const u of ids) {
+    if (notYet(u)) return toast(notYet(u), 'info', 7000);
     if (blockedWith(u)) return toast(`La conversation avec ${memberName(u)} est bloquée`, 'error');
     if (!state.members.get(u)?.public_key) return toast(`${memberName(u)} n'a pas encore activé son compte chiffré`, 'error');
   }

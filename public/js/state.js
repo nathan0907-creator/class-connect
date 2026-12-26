@@ -25,6 +25,11 @@ export const isTeacher = () => state.me?.role === 'teacher' && state.me?.status 
 export const isPrincipal = () => isTeacher() && state.me.principal === true;
 /** "Suppléant": stands in for the delegates (moderation of the students' channels, course publishing). */
 export const isDeputy = () => state.me?.role === 'deputy' && state.me?.status === 'active';
+/** Admitted with the code, not validated by a delegate yet: reads and writes in the channels only (firestore.rules, settled). */
+export const onTrial = () => state.me?.probation === true;
+export const NOT_YET = 'Pas encore : un délégué doit d\'abord te valider. Dis-lui en vrai que c\'est bien toi.';
+/** Before a vote or something published for the whole class. */
+export const mustBeValidated = () => { if (onTrial()) throw new Error(NOT_YET); };
 export const MAX_DELEGATES = 2;
 /** Delegates, deputies, teachers and members marked as trusted may publish courses for the revision AI. */
 export const canPublish = () => state.me?.status === 'active' && (['delegate', 'deputy', 'teacher'].includes(state.me.role) || state.me.trusted === true);
